@@ -12,12 +12,16 @@ import itertools
 import os
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import ChunkConfig, Config
 from .ingest.chunker import chunk_pages
 from .ingest.extract.registry import extract, is_supported
+from .ingest.folders import FORMAT as FOLDERS_FORMAT
+from .ingest.folders import ancestors, folder_id, folder_rows
+from .ingest.graph import build_folder_tree
 from .ingest.types import Passage
 from .ingest.walker import walk
 from .manifest import Manifest
@@ -106,6 +110,7 @@ class Indexer:
             seen: set[str] = set()
             removed_ids: set[str] = set()  # passage-level delta for incremental backends
             changed_paths: set[str] = set()
+            moved: set[str] = set()  # files added or deleted: the folders above them change
 
             # 1) Walk + change-detect (cheap, single pass). Only added/modified files
             #    need (re)extraction; unchanged ones are skipped entirely.
@@ -145,6 +150,8 @@ class Indexer:
                 else:
                     manifest.replace_passages(rel, passages)
                 changed_paths.add(rel)
+                if change == "added":
+                    moved.add(rel)
                 report.added += 1 if change == "added" else 0
                 report.modified += 1 if change == "modified" else 0
                 done += 1
@@ -189,6 +196,7 @@ class Indexer:
             for rel in manifest.all_paths() - seen:
                 removed_ids.update(manifest.passage_ids_for_path(rel))
                 manifest.delete_file(rel)
+                moved.add(rel)
                 report.deleted += 1
 
             manifest.set_meta("last_indexed_at", str(time.time()))
@@ -201,7 +209,7 @@ class Indexer:
             report.n_passages = stats["n_passages"]
 
             self._build_graph(manifest, report, full)
-            self._build_backends(manifest, report, full, removed_ids, changed_paths)
+            self._build_backends(manifest, report, full, removed_ids, changed_paths, moved)
             self._compact(manifest, report)
 
         self._hash_cache.clear()
@@ -353,6 +361,7 @@ class Indexer:
         full: bool,
         removed_ids: set[str],
         changed_paths: set[str],
+        moved: set[str] = frozenset(),
     ) -> None:
         """Update retrieval indices from the manifest after a reindex.
 
@@ -361,6 +370,9 @@ class Indexer:
         rebuilds. Sparse (Lucene/BM25) rebuilds on any change — it runs no model, so a
         full rebuild is sub-second, and true Lucene incremental would mean replicating
         Anserini's analyzer/field schema by hand (high risk, little gain).
+
+        Sparse also holds a document per folder (:mod:`infogrep.ingest.folders`); only the
+        folders above the ``moved`` files (added or deleted) are rewritten.
         """
         cfg = self.config
         changed = report.added + report.modified + report.deleted > 0
@@ -379,9 +391,25 @@ class Indexer:
             try:
                 if full or not index_exists or lang_changed:
                     if changed or not index_exists or lang_changed:
-                        sparse.build(manifest.iter_passages())
-                elif removed_ids or changed_paths:
-                    sparse.update(removed_ids, manifest.passages_for_paths(changed_paths))
+                        tree = build_folder_tree(manifest.all_paths())
+                        sparse.build(itertools.chain(manifest.iter_passages(), folder_rows(tree)))
+                        sparse.mark_folders(FOLDERS_FORMAT)
+                else:
+                    stale = ancestors(moved)
+                    folder_ids = {folder_id(folder) for folder in stale}  # emptied ones too
+                    # An index from before folders were searchable (or of another format)
+                    # has every folder written, each replacing any document with its id.
+                    every_folder = sparse.built_folders() != FOLDERS_FORMAT
+                    rows: Iterable = ()
+                    if every_folder or stale:
+                        tree = build_folder_tree(manifest.all_paths())
+                        rows = folder_rows(tree, None if every_folder else stale)
+                    if removed_ids or changed_paths or folder_ids or every_folder:
+                        sparse.update(
+                            removed_ids | folder_ids,
+                            itertools.chain(manifest.passages_for_paths(changed_paths), rows),
+                        )
+                        sparse.mark_folders(FOLDERS_FORMAT)
             except Exception as exc:  # never let JVM/index issues lose the manifest
                 report.errors.append(f"sparse index: {exc}")
 

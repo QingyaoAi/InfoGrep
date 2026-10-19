@@ -23,13 +23,18 @@ from .engine import FILE_TYPES, SearchEngine, search_across
 
 
 def _reveal_in_file_manager(path: str) -> None:
-    """Open the file's containing folder in the OS file manager, selecting the file."""
+    """Show ``path`` in the OS file manager: a folder is opened, and a file is selected in
+    the folder that holds it. On macOS, a folder whose name has an extension may be a
+    package (an app, a Keynote file) that opening would launch: it is selected instead."""
+    folder = os.path.isdir(path)
     if sys.platform == "darwin":
-        subprocess.run(["open", "-R", path], check=False)
+        opens = folder and not os.path.splitext(path.rstrip("/"))[1][1:].isalpha()
+        subprocess.run(["open", path] if opens else ["open", "-R", path], check=False)
     elif sys.platform.startswith("win"):
-        subprocess.run(["explorer", "/select,", path], check=False)
+        subprocess.run(["explorer", path] if folder else ["explorer", "/select,", path],
+                       check=False)
     else:  # Linux / other: open the folder (selecting a file isn't portable)
-        subprocess.run(["xdg-open", os.path.dirname(path)], check=False)
+        subprocess.run(["xdg-open", path if folder else os.path.dirname(path)], check=False)
 
 # Uncommon, easy-to-type default port (in the dynamic range, unlikely to collide).
 DEFAULT_PORT = 7421
@@ -222,9 +227,11 @@ PAGE = r"""<!doctype html>
     background:color-mix(in srgb, var(--tc, var(--mut)) 18%, transparent); }
   .tag.t-pdf { --tc:#ff453a; } .tag.t-doc { --tc:#0a84ff; } .tag.t-slides { --tc:#ff9f0a; }
   .tag.t-sheet { --tc:#30d158; } .tag.t-image { --tc:#bf5af2; } .tag.t-data { --tc:#40c8e0; }
+  .tag.t-folder { --tc:#ffd60a; }
   @media (prefers-color-scheme: light) {
     .tag.t-pdf { --tc:#d70015; } .tag.t-doc { --tc:#0040dd; } .tag.t-slides { --tc:#c93400; }
     .tag.t-sheet { --tc:#248a3d; } .tag.t-image { --tc:#8944ab; } .tag.t-data { --tc:#0071a4; }
+    .tag.t-folder { --tc:#a05a00; }
   }
   .hit.openable { cursor:pointer; }
   .hit.openable:hover { border-color:var(--acc); }
@@ -477,16 +484,18 @@ async function search(ev){
     if (sk.length) m += ' · skipped: ' + esc(sk.map(([k,v]) => k + ' (' + v + ')').join(', '));
     note(m);
     for (const h of r.results){
+      const folder = h.kind === 'folder';
       const card = el('div', 'hit');
       const top = el('div', 'top');
       top.appendChild(el('span', 'fname', esc(h.filename || h.path) + (h.page != null ? '  · p.' + h.page : '')));
-      if (h.ext) top.appendChild(el('span', 'tag t-' + typeOf(h.ext), esc(h.ext)));
+      if (folder) top.appendChild(el('span', 'tag t-folder', 'folder'));
+      else if (h.ext) top.appendChild(el('span', 'tag t-' + typeOf(h.ext), esc(h.ext)));
       top.appendChild(el('span', 'score', '[' + Number(h.score).toFixed(3) + ']'));
       top.appendChild(el('span', 'badge', esc(h.retriever)));
       if (h.abs_path){
-        top.appendChild(el('span', 'reveal', '📂 open folder'));
+        top.appendChild(el('span', 'reveal', folder ? '📂 open' : '📂 open folder'));
         card.classList.add('openable');
-        card.title = 'Open this file’s folder';
+        card.title = folder ? 'Open this folder' : 'Open this file’s folder';
         card.addEventListener('click', () => { if (!String(window.getSelection())) reveal(h.abs_path); });
       }
       card.appendChild(top);
@@ -827,7 +836,7 @@ def _make_handler(directory: Path):
             out = search_across(engines, "sparse", name, k=10) if engines else None
         except Exception:
             return False  # no keyword index to ask: the fact goes unchecked this time
-        return any(r.mtime and r.mtime > since and r.abs_path != source
+        return any(r.kind == "file" and r.mtime and r.mtime > since and r.abs_path != source
                    for r in (out.results if out else []))
 
     def start_fill(form: dict, d: str | None, everywhere: bool, session: str, server: str) -> dict:

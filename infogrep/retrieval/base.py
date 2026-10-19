@@ -18,6 +18,8 @@ class Result:
     ``path`` is relative to the search root; ``abs_path`` and the file metadata
     (``filename``/``ext``/``size``/``mtime``) are filled in by :func:`with_file_metadata`
     so callers get the original file location, not just a relative passage reference.
+    ``kind`` is "folder" for a folder found by its name and what is in it (see
+    :mod:`infogrep.ingest.folders`): its path is the folder's, and it has no ext or size.
     """
 
     doc_id: str
@@ -28,6 +30,7 @@ class Result:
     retriever: str  # "sparse" | "dense" | "kb"
     page: int | None = None
     offset: int | None = None
+    kind: str = "file"  # "file" | "folder"
     # File-level metadata (populated at result time, not stored in the index).
     abs_path: str | None = None
     filename: str | None = None
@@ -40,6 +43,7 @@ class Result:
             "doc_id": self.doc_id,
             "passage_id": self.passage_id,
             "path": self.path,
+            "kind": self.kind,
             "abs_path": self.abs_path,
             "filename": self.filename,
             "ext": self.ext,
@@ -64,15 +68,17 @@ def with_file_metadata(result: Result, root: os.PathLike | str | None) -> Result
     ``root`` is the filesystem root the result's ``path`` is relative to (the indexed
     directory, or a vault). Filename/extension come from the path regardless; the
     absolute path and size/mtime are added when ``root`` is given and the file exists.
+    A folder has no extension ("v1.2" is a name), and its own size says nothing about it.
     """
+    folder = result.kind == "folder"
     filename = os.path.basename(result.path)
-    ext = file_ext(filename)
+    ext = None if folder else file_ext(filename)
     abs_path = size = mtime = None
     if root is not None:
         abs_path = os.path.join(str(root), result.path)
         try:
             st = os.stat(abs_path)
-            size, mtime = st.st_size, st.st_mtime
+            size, mtime = (None if folder else st.st_size), st.st_mtime
         except OSError:
             pass
     return replace(

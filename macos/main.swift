@@ -122,8 +122,21 @@ struct SearchResult {
     let page: Int?
     let ext: String?
     let retriever: String
+    let kind: String  // "file", or "folder" for a folder found by its name and contents
+    var isFolder: Bool { kind == "folder" }
     var filename: String { (path as NSString).lastPathComponent }
     var displayPath: String { absPath ?? path }
+}
+
+/// Shows a result in Finder: a folder is opened (in a window of its own, so a package
+/// such as an app is shown rather than launched), a file is selected in its folder.
+func showInFinder(_ url: URL) {
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: url.path)
+    } else {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
 }
 
 // Calls back with the results plus an error message when the search failed (server
@@ -165,7 +178,8 @@ func apiSearch(_ query: String, dir: String?, allFolders: Bool, notes: Bool, typ
                         score: r["score"] as? Double ?? 0,
                         page: r["page"] as? Int,
                         ext: r["ext"] as? String,
-                        retriever: r["retriever"] as? String ?? ""))
+                        retriever: r["retriever"] as? String ?? "",
+                        kind: r["kind"] as? String ?? "file"))
                 }
             }
         } else {
@@ -850,6 +864,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSTextFieldDelegate,
         return image
     }
 
+    // A folder's row has Finder's folder icon, and a tag that says it is a folder.
+    func folderIcon() -> NSImage {
+        if let cached = iconCache["/"] { return cached }  // "/": no file's extension
+        let image = rowImage(NSWorkspace.shared.icon(for: .folder),
+                             scale: panel.backingScaleFactor, framed: false)
+        iconCache["/"] = image
+        return image
+    }
+
+    func folderTag() -> NSImage {
+        if let cached = tagCache["/"] { return cached }
+        let image = typeTag(ext: "folder", color: .systemYellow)
+        tagCache["/"] = image
+        return image
+    }
+
     func tag(forExtension ext: String) -> NSImage {
         if let cached = tagCache[ext] { return cached }
         let kind = fileTypes.first(where: { $0.exts.contains(ext) })?.id ?? ""
@@ -1172,10 +1202,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSTextFieldDelegate,
         answerView.scroll(.zero)
     }
 
-    // A source under an answer: show the file in Finder, as ↵ does for a search result.
+    // A source under an answer: show it in Finder, as ↵ does for a search result.
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         guard let url = link as? URL, url.isFileURL else { return false }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        showInFinder(url)
         hidePanel()
         return true
     }
@@ -1214,7 +1244,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSTextFieldDelegate,
     @objc func openSelected() {
         let row = table.selectedRow
         guard row >= 0, row < results.count, let abs = results[row].absPath else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: abs)])
+        showInFinder(URL(fileURLWithPath: abs))
         hidePanel()
     }
 
@@ -1224,13 +1254,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSTextFieldDelegate,
     func tableView(_ tableView: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
         let r = results[row]
         let v = NSView()
-        let ext = (r.ext ?? (r.path as NSString).pathExtension).lowercased()
-        let iconView = NSImageView(image: icon(forExtension: ext))
+        let ext = r.isFolder ? "" : (r.ext ?? (r.path as NSString).pathExtension).lowercased()
+        let iconView = NSImageView(image: r.isFolder ? folderIcon() : icon(forExtension: ext))
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(iconView)
-        loadThumbnail(for: r, into: iconView)
-        let tagView = NSImageView(image: ext.isEmpty ? NSImage() : tag(forExtension: ext))
+        if !r.isFolder { loadThumbnail(for: r, into: iconView) }  // a folder's icon is its picture
+        let tagView = NSImageView(image: r.isFolder ? folderTag()
+                                  : ext.isEmpty ? NSImage() : tag(forExtension: ext))
         tagView.translatesAutoresizingMaskIntoConstraints = false
         tagView.setContentCompressionResistancePriority(.required, for: .horizontal)
         tagView.setContentHuggingPriority(.required, for: .horizontal)

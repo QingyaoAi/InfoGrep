@@ -11,6 +11,9 @@ Documents are multi-field, reproducing Anserini's field layout:
   - ``raw``                      StoredField (the JSON record), not indexed
 See :func:`make_analyzer` for the analyzer per language. Search uses an in-process
 ``SimpleSearcher`` with the matching analyzer.
+
+Besides the files' passages, the index holds one document per folder, made of the names of
+what is in it (see :mod:`infogrep.ingest.folders`); its hits come back with ``kind`` "folder".
 """
 
 from __future__ import annotations
@@ -89,24 +92,32 @@ def make_analyzer(language: str):
     return autoclass("io.anserini.analysis.DefaultEnglishAnalyzer").newDefaultInstance()
 
 
+def _is_folder(row) -> bool:
+    """Whether a row to index is a folder's document (:mod:`infogrep.ingest.folders`)
+    rather than a file's passage. The manifest's rows have no ``kind``: all are files'."""
+    return "kind" in row.keys() and row["kind"] == "folder"  # noqa: SIM118 (Row: in = values)
+
+
 def _row_to_json(row) -> str:
     """Serialize a manifest passage Row to a Pyserini JsonCollection line.
 
     ``filename``/``pathtext`` are tokenized for search; ``path`` keeps the real value
-    (stored in ``raw``) so results cite the actual file.
+    (stored in ``raw``) so results cite the actual file. A folder's record also says so,
+    and how many files and subfolders it holds.
     """
     path = row["path"]
-    return json.dumps(
-        {
-            "id": row["passage_id"],
-            "contents": row["text"],
-            "filename": _tokenize_path(_filename(path)),
-            "pathtext": _tokenize_path(path),
-            "path": path,
-            "page": row["page"],
-            "offset": row["offset"],
-        }
-    )
+    record = {
+        "id": row["passage_id"],
+        "contents": row["text"],
+        "filename": _tokenize_path(_filename(path)),
+        "pathtext": _tokenize_path(path),
+        "path": path,
+        "page": row["page"],
+        "offset": row["offset"],
+    }
+    if _is_folder(row):
+        record.update(kind="folder", n_files=row["n_files"], n_subfolders=row["n_subfolders"])
+    return json.dumps(record)
 
 
 class SparseIndex:
@@ -142,6 +153,20 @@ class SparseIndex:
         """The analyzer language the existing index was built with (default 'en')."""
         p = self._lang_marker
         return p.read_text().strip() if p.is_file() else "en"
+
+    @property
+    def _folders_marker(self) -> Path:
+        return self.index_dir / "infogrep_folders.txt"
+
+    def built_folders(self) -> str | None:
+        """The format of the folder documents in the index (see
+        :data:`infogrep.ingest.folders.FORMAT`); None for an index without any."""
+        p = self._folders_marker
+        return p.read_text().strip() if p.is_file() else None
+
+    def mark_folders(self, version: str) -> None:
+        """Record that the index holds every folder's document, in format ``version``."""
+        self._folders_marker.write_text(version)
 
     # -- build / incremental update ---------------------------------------
     #
@@ -268,7 +293,10 @@ class SparseIndex:
                 doc = Document()
                 doc.add(StringField("id", pid, Store.YES))
                 doc.add(BinaryDocValuesField("id", BytesRef(charseq(pid))))
-                doc.add(Field("contents", charseq(row["text"]), contents_type))
+                contents = row["text"]
+                if _is_folder(row):  # names: "intro.tex" -> "intro tex", as in "filename"
+                    contents = _tokenize_path(contents)
+                doc.add(Field("contents", charseq(contents), contents_type))
                 doc.add(Field("filename", charseq(_tokenize_path(_filename(row["path"]))), contents_type))
                 doc.add(Field("pathtext", charseq(_tokenize_path(row["path"])), contents_type))
                 doc.add(StoredField("raw", _row_to_json(row)))
@@ -424,6 +452,17 @@ def _java_boosts(boosts: dict):
 def _result(raw_json: str, docid: str, score: float) -> Result:
     """A search hit from its stored ``raw`` record."""
     raw = json.loads(raw_json)
+    if raw.get("kind") == "folder":
+        path = raw.get("path", "")
+        return Result(
+            doc_id=f"{path}/",
+            passage_id=docid,
+            path=path,
+            snippet=_folder_snippet(raw),
+            score=float(score),
+            retriever="sparse",
+            kind="folder",
+        )
     return Result(
         doc_id=raw.get("path", docid),
         passage_id=docid,
@@ -434,6 +473,19 @@ def _result(raw_json: str, docid: str, score: float) -> Result:
         page=raw.get("page"),
         offset=raw.get("offset"),
     )
+
+
+def _folder_snippet(raw: dict) -> str:
+    """What a folder holds, for its result: "2 subfolders, 3 files: 2023/, 2024/, a.pdf, …"
+    (the names cut off where a snippet ends)."""
+
+    def count(n: int, word: str) -> str:
+        return f"{n} {word}" + ("" if n == 1 else "s")
+
+    held = [count(raw[key], word) for key, word in
+            (("n_subfolders", "subfolder"), ("n_files", "file")) if raw.get(key)]
+    names = ", ".join(raw.get("contents", "").split("\n"))
+    return f"{', '.join(held)}: {names}"[:_SNIPPET_CHARS]
 
 
 def search_pooled(
@@ -504,7 +556,8 @@ def search_pooled(
             for hit in scored:
                 doc = stored.document(hit.doc)
                 result = _result(doc.get("raw"), doc.get("id"), hit.score)
-                if exts and file_ext(result.path) not in exts:
+                # A folder is no file of any type, whatever its name ends in.
+                if exts and (result.kind == "folder" or file_ext(result.path) not in exts):
                     continue
                 owner = members[bisect.bisect_right(starts, hit.doc) - 1]
                 found.append((owner, result))

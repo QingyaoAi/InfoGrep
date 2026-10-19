@@ -54,3 +54,12 @@ def test_engine_dense_results_carry_original_path(tmp_path):
     assert os.path.isfile(h.abs_path)
     assert h.filename == "berry.txt" and h.ext == "txt"
     assert h.size is not None
+
+
+def test_a_folder_result_has_no_extension_or_size(tmp_path):
+    (tmp_path / "Release v1.2").mkdir()
+    r = Result("Release v1.2/", "Release v1.2/#0", "Release v1.2", "", 1.0, "sparse", kind="folder")
+    e = with_file_metadata(r, tmp_path)
+    assert e.filename == "Release v1.2" and e.ext is None
+    assert e.size is None and e.mtime is not None
+    assert e.abs_path == str(tmp_path / "Release v1.2")

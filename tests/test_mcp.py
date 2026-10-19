@@ -217,3 +217,17 @@ def test_search_runs_here_when_the_server_goes_away(tmp_path, monkeypatch):
     hits = srv.search_dense("antioxidants vitamins", k=1, directory=str(tmp_path))["results"]
     assert hits[0]["path"] == "berry.txt"
     assert srv._server_usable is False
+
+
+def test_read_file_lists_a_folder(tmp_path):
+    (tmp_path / "Taxes" / "2024").mkdir(parents=True)
+    (tmp_path / "Taxes" / "w2.pdf").write_text("x")
+    (tmp_path / "Taxes" / ".DS_Store").write_text("x")
+    _index(tmp_path)
+    from infogrep.mcp_server import read_file
+
+    out = read_file(str(tmp_path / "Taxes"))
+    assert out["kind"] == "folder"
+    assert out["text"] == "2024/\nw2.pdf"  # subfolders first; hidden files left out
+    assert read_file(str(tmp_path / "Taxes" / "2024"))["note"] == "the folder is empty"
+    assert read_file(str(tmp_path / "fox.txt"))["kind"] == "file"

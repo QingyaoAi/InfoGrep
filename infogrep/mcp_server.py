@@ -163,6 +163,9 @@ def _search(
 def search_sparse(query: str, k: int = 10, prf: bool = False, directory: str | None = None) -> dict:
     """Keyword/BM25 search over file contents. Best for exact terms, names, code symbols.
 
+    Folders are found too, by their names and the names of what is in them: such a
+    result has ``kind`` "folder", and read_file on its ``abs_path`` lists its contents.
+
     Args:
         query: search query.
         k: number of results.
@@ -237,6 +240,7 @@ def search_hybrid(
 
     The recommended default tool: robust across keyword and semantic intent, and also
     pulls in sibling files from the most relevant folder(s) via the metadata graph.
+    A few results may be folders themselves (``kind`` "folder"): read_file lists one.
 
     Args:
         query: search query.
@@ -261,20 +265,31 @@ def _file_text(path: str, mtime: float, ocr: bool, ocr_min_chars: int) -> str:
     )
 
 
+def _folder_text(path: str) -> str:
+    """What a folder holds, one name a line: subfolders first, marked with a "/"."""
+    with os.scandir(path) as entries:
+        shown = [e for e in entries if not e.name.startswith(".")]
+    folders = sorted(f"{e.name}/" for e in shown if e.is_dir())
+    return "\n".join(folders + sorted(e.name for e in shown if not e.is_dir()))
+
+
 @mcp.tool()
 def read_file(path: str, offset: int = 0, limit: int = _READ_LIMIT) -> dict:
     """Read a file's text the way InfoGrep extracts it: PDF, Word, slides, sheets, text.
 
     A search result carries only a short snippet; use this to read the file behind it.
-    Only files inside an indexed directory, or a knowledge-base vault, can be read.
+    For a folder (a result whose ``kind`` is "folder"), this lists what is in it, one
+    name a line, subfolders first and ending in "/". Only files and folders inside an
+    indexed directory, or a knowledge-base vault, can be read.
 
     Args:
-        path: the file to read — a result's ``abs_path``.
+        path: the file or folder to read — a result's ``abs_path``.
         offset: character to start from (0 for the beginning).
         limit: how many characters to return.
 
-    Returns ``text`` (pages and slides are marked ``[page N]``), ``total_chars``, and
-    ``next_offset`` to pass as ``offset`` for the rest (None once the end is reached).
+    Returns ``text`` (pages and slides are marked ``[page N]``), ``kind`` ("file" or
+    "folder"), ``total_chars``, and ``next_offset`` to pass as ``offset`` for the rest
+    (None once the end is reached).
     """
     from .retrieval.kb import vault_roots
 
@@ -284,20 +299,26 @@ def read_file(path: str, offset: int = 0, limit: int = _READ_LIMIT) -> dict:
     root = next((r for r in roots if real == r or real.startswith(r + os.sep)), None)
     if root is None:
         raise ValueError(f"{path} is not inside an indexed directory or a vault")
-    if not os.path.isfile(real):
+    folder = os.path.isdir(real)
+    if folder:
+        text = _folder_text(real)
+    elif os.path.isfile(real):
+        ingest = Config.load(root).ingest
+        text = _file_text(real, os.path.getmtime(real), ingest.ocr, ingest.ocr_min_chars)
+    else:
         raise FileNotFoundError(f"no such file: {path}")
-    ingest = Config.load(root).ingest
-    text = _file_text(real, os.path.getmtime(real), ingest.ocr, ingest.ocr_min_chars)
     start = max(0, offset)
     end = start + max(1, limit)
     out = {
         "path": real,
+        "kind": "folder" if folder else "file",
         "text": text[start:end],
         "total_chars": len(text),
         "next_offset": end if end < len(text) else None,
     }
     if not text:
-        out["note"] = "no text could be extracted (a scan or an image, with OCR off?)"
+        out["note"] = ("the folder is empty" if folder
+                       else "no text could be extracted (a scan or an image, with OCR off?)")
     return out
 
 

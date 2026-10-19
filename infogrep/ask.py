@@ -50,6 +50,9 @@ Chinese or in English whatever the language of the question: try both.
 - A search result is only a short snippet. When the answer depends on details, read the \
 file with mcp__infogrep__read_file (pass the result's abs_path); it reads PDF, Word, \
 slides and spreadsheets as text.
+- A result whose kind is "folder" is a folder, matched by its name and the names of what \
+is in it. read_file on its abs_path lists what it holds: use it to look inside, and name \
+the folder when the question is where something is kept.
 - Searches cover {scope}. Those search tools and read_file are all this needs; leave \
 index_status alone (it walks the whole folder and is slow).
 - Answer only from what the files say. If they don't contain the answer, say so plainly \
@@ -58,7 +61,7 @@ instead of guessing.
 a simple list, no tables and no headings.
 - This session is read-only: you cannot change, create or delete anything, so don't try.
 - End with a line that says only "Sources:", followed by the absolute path of each file \
-your answer relies on, one per line with nothing else on the line.
+(or folder) your answer relies on, one per line with nothing else on the line.
 
 Question: {question}
 """
@@ -221,10 +224,11 @@ def prune(keep_days: float = KEEP_DAYS, root: Path | None = None) -> int:
 
 
 def split_sources(answer: str) -> tuple[str, list[str]]:
-    """Take the closing "Sources:" list off an answer; returns the answer and the files.
+    """Take the closing "Sources:" list off an answer; returns the answer and the files
+    (and folders) it lists.
 
-    The list stays in the answer when some of its lines aren't files on disk (a note in
-    the knowledge base, a remark), so that nothing the agent wrote is dropped.
+    The list stays in the answer when some of its lines aren't files or folders on disk (a
+    note in the knowledge base, a remark), so that nothing the agent wrote is dropped.
     """
     lines = answer.strip().splitlines()
     start = next(
@@ -237,7 +241,7 @@ def split_sources(answer: str) -> tuple[str, list[str]]:
     all_files = bool(entries)
     for line in entries:
         path = _BULLET.sub("", line, count=1).strip().strip("`*<>\"'")
-        if os.path.isabs(path) and os.path.isfile(path):
+        if os.path.isabs(path) and os.path.exists(path):
             if path not in files:
                 files.append(path)
         else:

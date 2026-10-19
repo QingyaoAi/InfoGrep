@@ -76,6 +76,27 @@ def test_status_api(tmp_path):
         httpd.shutdown()
 
 
+def test_a_folder_is_opened_and_a_file_shown_in_its_folder(tmp_path, monkeypatch):
+    from infogrep import web
+
+    ran = []
+    monkeypatch.setattr(web.subprocess, "run", lambda cmd, **_: ran.append(cmd))
+    monkeypatch.setattr(web.sys, "platform", "darwin")
+    (tmp_path / "f.txt").write_text("x")
+    web._reveal_in_file_manager(str(tmp_path))
+    web._reveal_in_file_manager(str(tmp_path / "f.txt"))
+    assert ran == [["open", str(tmp_path)], ["open", "-R", str(tmp_path / "f.txt")]]
+    (tmp_path / "Tool.app").mkdir()  # perhaps a package: shown, never launched
+    (tmp_path / "v1.2").mkdir()  # a version number is no package's extension
+    web._reveal_in_file_manager(str(tmp_path / "Tool.app"))
+    web._reveal_in_file_manager(str(tmp_path / "v1.2"))
+    assert ran[-2:] == [["open", "-R", str(tmp_path / "Tool.app")], ["open", str(tmp_path / "v1.2")]]
+
+    monkeypatch.setattr(web.sys, "platform", "linux")
+    web._reveal_in_file_manager(str(tmp_path))
+    assert ran[-1] == ["xdg-open", str(tmp_path)]
+
+
 def test_open_api_reveals_and_validates_path(tmp_path, monkeypatch):
     from infogrep import web
 
@@ -95,6 +116,11 @@ def test_open_api_reveals_and_validates_path(tmp_path, monkeypatch):
         out = json.loads(body)
         assert out["ok"] is False and "outside" in out["error"]
         assert revealed == [target]  # unchanged
+
+        # A folder under the dir -> opened (see _reveal_in_file_manager).
+        (tmp_path / "sub").mkdir()
+        _, body = _get(port, "/api/open?path=" + urllib.parse.quote(str(tmp_path / "sub")))
+        assert json.loads(body)["ok"] is True and revealed[-1] == str(tmp_path / "sub")
 
         # A non-existent file under the dir is reported.
         _, body = _get(port, "/api/open?path=" + urllib.parse.quote(str(tmp_path / "nope.txt")))

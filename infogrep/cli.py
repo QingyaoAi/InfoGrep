@@ -111,6 +111,8 @@ def search(
         return
     for i, r in enumerate(results, start=1):
         file_ref = r.abs_path or r.path  # original file path when known
+        if r.kind == "folder":
+            file_ref += "/"
         loc = file_ref + (f" p.{r.page}" if r.page is not None else "")
         typer.echo(f"{i:2}. [{r.score:.3f}] {loc}  ({r.retriever})")
         typer.echo(f"    {r.snippet.strip()[:160]}")

@@ -158,6 +158,13 @@ def test_sources_list_is_taken_off_the_answer(tmp_path):
     assert (text, files) == ("答案是 42。", [str(a)])
 
 
+def test_a_folder_can_be_a_source(tmp_path):
+    folder = tmp_path / "Taxes"
+    folder.mkdir()
+    text, files = ask.split_sources(f"It is in Taxes.\n\nSources:\n{folder}\n")
+    assert (text, files) == ("It is in Taxes.", [str(folder)])
+
+
 def test_sources_that_are_not_files_stay_in_the_answer(tmp_path):
     a = tmp_path / "a.pdf"
     a.write_text("x")

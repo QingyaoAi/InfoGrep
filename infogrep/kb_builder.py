@@ -321,7 +321,9 @@ class KnowledgeGraphBuilder:
         # Learn from content retrievers only; kb itself is the output, not an input.
         # Graph hits join the Sources section (co-located files are good citations)
         # but are excluded from entity mining — their "snippets" are just path text.
+        # Folders are left out altogether: theirs are lists of names.
         out = self.engine.search_hybrid(query, k=k, retrievers=["sparse", "dense"])
+        out.results = [r for r in out.results if r.kind != "folder"]
         graph_hits: list[Result] = []
         if self.config.graph.enabled:
             try:

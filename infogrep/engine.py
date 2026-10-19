@@ -192,8 +192,9 @@ class SearchEngine:
             raise ValueError(f"unknown mode: {mode}")
         if mode == "hybrid":
             return self.search_hybrid(query, k=k, prf=prf, exclude=exclude, exts=exts)
-        results = self._run(mode, query, k, prf=prf, exts=exts)
-        return HybridResults(results=results, used=[mode])
+        # A few more than k, for the folders beyond the room for them to leave.
+        results = self._run(mode, query, k + _folder_room(k), prf=prf, exts=exts)
+        return HybridResults(results=_few_folders(results, k), used=[mode])
 
     # -- fused -------------------------------------------------------------
 
@@ -235,7 +236,7 @@ class SearchEngine:
         # Assemble in declaration order so used/skipped and fusion are deterministic.
         lists = [hits_by_name[name] for name in runnable if name in hits_by_name]
         out.used = [name for name in runnable if name in hits_by_name]
-        out.results = reciprocal_rank_fusion(lists, top_n=k) if lists else []
+        out.results = _fused(lists, k)
         return out
 
     # -- knowledge-base building --------------------------------------------
@@ -300,7 +301,7 @@ def search_across(
         return engines[0].search(mode, query, k=k, exclude=exclude, exts=exts)
     hybrid = mode == "hybrid"
     names = [r for r in ALL_RETRIEVERS if r not in exclude] if hybrid else [mode]
-    pool = max(k, _POOL_MIN) if hybrid else k
+    pool = max(k, _POOL_MIN) if hybrid else k + _folder_room(k)
 
     hits_by_name: dict[str, list[Result]] = {}
     failures: dict[str, Exception] = {}
@@ -329,14 +330,42 @@ def search_across(
     if not hybrid:
         if mode in failures:
             raise failures[mode]
-        return HybridResults(results=hits_by_name.get(mode, [])[:k], used=[mode])
+        return HybridResults(results=_few_folders(hits_by_name.get(mode, []), k), used=[mode])
     out = HybridResults(results=[])
     for name, exc in failures.items():
         out.skipped[name] = str(exc) if isinstance(exc, FileNotFoundError) else f"error: {exc}"
     out.used = [name for name in names if name in hits_by_name]
-    lists = [hits_by_name[name] for name in out.used]
-    out.results = reciprocal_rank_fusion(lists, top_n=k) if lists else []
+    out.results = _fused([hits_by_name[name] for name in out.used], k)
     return out
+
+
+def _folder_room(k: int) -> int:
+    """How many of ``k`` results may be folders. A folder's name matches far more readily
+    than a file's text, and a query naming a folder matches its subfolders too: without a
+    limit, folders would crowd out the files a search is mostly for."""
+    return max(3, k // 4)
+
+
+def _few_folders(results: list[Result], k: int) -> list[Result]:
+    """The best ``k`` of ``results``, keeping only the best :func:`_folder_room` folders."""
+    room = _folder_room(k)
+    out: list[Result] = []
+    for result in results:
+        if result.kind == "folder":
+            if not room:
+                continue
+            room -= 1
+        out.append(result)
+        if len(out) == k:
+            break
+    return out
+
+
+def _fused(lists: list[list[Result]], k: int) -> list[Result]:
+    """The retrievers' lists fused into the best ``k`` (with room for only a few folders)."""
+    if not lists:
+        return []
+    return _few_folders(reciprocal_rank_fusion(lists, top_n=sum(map(len, lists))), k)
 
 
 def _sparse_across(

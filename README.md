@@ -33,9 +33,11 @@ should do with the output. InfoGrep fixes all three:
 - **Four complementary retrieval modes, fused.** Exact-keyword (BM25), semantic
   (embeddings), an Obsidian knowledge-base graph, and a folder/filename metadata graph —
   combined with reciprocal rank fusion, or called independently.
-- **Folder-aware, not just file-aware.** A metadata graph over your folder structure (paths
-  and file names only, never content) lets hybrid search also surface sibling files from the
-  *folder* a hit lives in — not only files whose own content matched the query.
+- **Folder-aware, not just file-aware.** Folders are results too, found by their name and
+  the names of what is in them: open one from a result, or have an agent list it. A metadata
+  graph over your folder structure (paths and file names only, never content) also lets
+  hybrid search surface sibling files from the *folder* a hit lives in — not only files
+  whose own content matched the query.
 - **Built for agents, not just humans.** An MCP server exposes each retriever as a tool with
   structured, citable results (`path`, `page`, `snippet`, `score`), so Claude Code, Codex, or
   any MCP-aware agent can search your files as naturally as it reads them.
@@ -92,7 +94,8 @@ should do with the output. InfoGrep fixes all three:
    page}`), preserving page numbers for citations.
 4. **Index** passages into a **manifest** (SQLite: path → hash/mtime/size, for change
    detection) plus **sparse** (Lucene/BM25 via Anserini) and, optionally, **dense**
-   (embeddings in a Zvec vector store) indexes.
+   (embeddings in a Zvec vector store) indexes. Sparse also gets one document per folder:
+   its name, its path, and the names of its subfolders and indexed files.
 5. **Build the folder/filename metadata graph** from every indexed file's *path* (never its
    content): a folder tree materialized as an Obsidian-compatible vault of linked notes
    (browsable in Obsidian) plus a compact JSON form used for fast lookups.
@@ -361,6 +364,13 @@ Tools exposed: `search_sparse`, `search_dense`, `search_kb`, `search_graph`,
 enabled and reports which were `used` vs. `skipped` (and why). `read_file` returns the text
 behind a result the way InfoGrep extracts it — PDF, Word, slides and spreadsheets included —
 for files inside an indexed directory.
+
+A result's `kind` is `"file"`, or `"folder"` for a folder matched by its name and the names
+of what is in it (never their content); its snippet says what it holds ("2 subfolders, 12
+files: …"). At most a few of a search's results are folders (3 of 10), so they don't crowd
+out files, and a file-type filter leaves them out. `read_file` on a folder lists what is in
+it, so an agent can look inside. In the web UI and the menu-bar app, opening a folder result
+opens the folder itself; opening a file shows it in its folder.
 
 `infogrep mcp --read-only` leaves out the two tools that write (`reindex`, `kb_learn`), and
 `--all-folders` makes a search that names no directory cover every indexed folder.
