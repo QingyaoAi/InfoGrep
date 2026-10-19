@@ -368,7 +368,8 @@ for files inside an indexed directory.
 A result's `kind` is `"file"`, or `"folder"` for a folder matched by its name and the names
 of what is in it (never their content); its snippet says what it holds ("2 subfolders, 12
 files: …"). At most a few of a search's results are folders (3 of 10), so they don't crowd
-out files, and a file-type filter leaves them out. `read_file` on a folder lists what is in
+out files, and a file-type filter leaves them out; the **Folders** type (`type=folder`)
+keeps only folders, as many as match. `read_file` on a folder lists what is in
 it, so an agent can look inside. In the web UI and the menu-bar app, opening a folder result
 opens the folder itself; opening a file shows it in its folder.
 

@@ -1104,7 +1104,8 @@ def _make_handler(directory: Path):
             prf = qs.get("prf", ["0"])[0] in ("1", "true", "on")
             # exclude=kb,dense: retrievers to leave out of a hybrid search.
             exclude = tuple(x for x in qs.get("exclude", [""])[0].split(",") if x)
-            # type=pdf: only files of that kind (an id from FILE_TYPES; see /api/indexes).
+            # type=pdf: only files of that kind (an id from FILE_TYPES; see /api/indexes),
+            # or type=folder: only folders.
             ftype = qs.get("type", [""])[0]
             if ftype and ftype not in FILE_TYPES:
                 return {"error": f"unknown file type: {ftype}", "results": []}

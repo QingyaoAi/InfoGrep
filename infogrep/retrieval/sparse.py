@@ -26,7 +26,7 @@ import threading
 from collections.abc import Iterable
 from pathlib import Path
 
-from .base import Result, file_ext
+from .base import FOLDER_TYPE, Result, of_types
 
 _SNIPPET_CHARS = 240
 
@@ -292,6 +292,8 @@ class SparseIndex:
                     delete(pid)  # dedupe against any existing doc with this id
                 doc = Document()
                 doc.add(StringField("id", pid, Store.YES))
+                if _is_folder(row):  # what a search for folders only filters on
+                    doc.add(StringField("kind", "folder", Store.NO))
                 doc.add(BinaryDocValuesField("id", BytesRef(charseq(pid))))
                 contents = row["text"]
                 if _is_folder(row):  # names: "intro.tex" -> "intro tex", as in "filename"
@@ -500,9 +502,10 @@ def search_pooled(
     comes back with the index it belongs to (its path is relative to that index's
     directory). Indexes without a built index are left out.
 
-    ``exts`` keeps only files with those extensions. The restriction is part of the
-    Lucene query, so the result is the best ``k`` of those types however deep they sit
-    in the unrestricted ranking.
+    ``exts`` keeps only files with those extensions (and folders, with
+    :data:`~infogrep.retrieval.base.FOLDER_TYPE`). The restriction is part of the Lucene
+    query, so the result is the best ``k`` of those types however deep they sit in the
+    unrestricted ranking.
     """
     indexes = [index for index in indexes if any(index.index_dir.glob("segments*"))]
     if not indexes:
@@ -514,6 +517,8 @@ def search_pooled(
     QueryGenerator = autoclass("io.anserini.search.query.BagOfWordsQueryGenerator")
     BooleanQuery = autoclass("org.apache.lucene.search.BooleanQuery$Builder")
     Occur = autoclass("org.apache.lucene.search.BooleanClause$Occur")
+    Term = autoclass("org.apache.lucene.index.Term")
+    TermQuery = autoclass("org.apache.lucene.search.TermQuery")
 
     # One analyzed query can only serve indexes built with the same analyzer and field
     # weights. Indexes that differ are searched as separate pools and merged by score,
@@ -541,12 +546,19 @@ def search_pooled(
             # A file's extension is a token of its (tokenized) filename field, so that
             # field narrows the search without a schema change. Any other word of the
             # name can equal it too ("pdf-export.txt"), hence the exact check below;
-            # it filters without scoring, leaving the ranking scores untouched.
-            of_type = QueryGenerator().buildQuery(
-                _java_boosts({"filename": 1.0}), first._analyzer, " ".join(exts)
-            )
+            # it filters without scoring, leaving the ranking scores untouched. A folder
+            # is told by its "kind" field.
+            of_type = BooleanQuery()  # any one of them
+            file_exts = [ext for ext in exts if ext != FOLDER_TYPE]
+            if file_exts:
+                of_type.add(QueryGenerator().buildQuery(
+                    _java_boosts({"filename": 1.0}), first._analyzer, " ".join(file_exts)
+                ), Occur.SHOULD)
+            if FOLDER_TYPE in exts:
+                of_type.add(TermQuery(Term("kind", "folder")), Occur.SHOULD)
             lucene_query = (
-                BooleanQuery().add(lucene_query, Occur.MUST).add(of_type, Occur.FILTER).build()
+                BooleanQuery().add(lucene_query, Occur.MUST)
+                .add(of_type.build(), Occur.FILTER).build()
             )
         stored = searcher.storedFields()
         n = k
@@ -556,8 +568,7 @@ def search_pooled(
             for hit in scored:
                 doc = stored.document(hit.doc)
                 result = _result(doc.get("raw"), doc.get("id"), hit.score)
-                # A folder is no file of any type, whatever its name ends in.
-                if exts and (result.kind == "folder" or file_ext(result.path) not in exts):
+                if exts and not of_types(result, exts):
                     continue
                 owner = members[bisect.bisect_right(starts, hit.doc) - 1]
                 found.append((owner, result))

@@ -57,6 +57,10 @@ class Result:
         }
 
 
+# In a type filter (``exts``), "/" stands for folders: it can't be a file's extension.
+FOLDER_TYPE = "/"
+
+
 def file_ext(path: str) -> str | None:
     """Lower-cased extension of ``path`` without the dot (None when it has none)."""
     return os.path.splitext(os.path.basename(path))[1].lstrip(".").lower() or None
@@ -86,6 +90,14 @@ def with_file_metadata(result: Result, root: os.PathLike | str | None) -> Result
     )
 
 
+def of_types(result: Result, exts: tuple) -> bool:
+    """Whether ``result`` is of one of the types ``exts`` names: a file by its extension,
+    a folder only when :data:`FOLDER_TYPE` is among them."""
+    if result.kind == "folder":
+        return FOLDER_TYPE in exts
+    return file_ext(result.path) in exts
+
+
 @runtime_checkable
 class Retriever(Protocol):
     """Common interface for all retrieval backends."""
@@ -97,5 +109,6 @@ class Retriever(Protocol):
 
         ``exts`` (lower-case extensions, no dot) restricts the results to files of
         those types: the best ``k`` among them, not a filtered-down unrestricted ``k``.
+        :data:`FOLDER_TYPE` among them lets folders in.
         """
         ...

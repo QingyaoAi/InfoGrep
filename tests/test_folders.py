@@ -5,9 +5,9 @@ import pytest
 from infogrep.config import Config
 from infogrep.engine import SearchEngine, _few_folders
 from infogrep.indexer import Indexer
-from infogrep.ingest.folders import _MAX_ENTRIES, ancestors, folder_id, folder_rows
+from infogrep.ingest.folders import _MAX_ENTRIES, FORMAT, ancestors, folder_id, folder_rows
 from infogrep.ingest.graph import build_folder_tree
-from infogrep.retrieval.base import Result
+from infogrep.retrieval.base import FOLDER_TYPE, Result
 
 _PATHS = [
     "Taxes/2024/receipts.pdf",
@@ -137,3 +137,32 @@ def test_an_index_from_before_folders_gets_them_without_a_rebuild(tmp_path, monk
     monkeypatch.setattr(SparseIndex, "build", lambda *a, **k: pytest.fail("rebuilt"))
     Indexer(cfg).reindex()  # nothing changed on disk
     assert [r.path for r in _folders(SearchEngine(cfg), "Taxes")][:1] == ["Taxes"]
+    assert sparse.built_folders() == FORMAT
+
+    sparse.mark_folders("1")  # folders written before they had a "kind" to filter on
+    Indexer(cfg).reindex()
+    assert sparse.built_folders() == FORMAT
+    only = SearchEngine(cfg).search("sparse", "Taxes", k=10, exts=(FOLDER_TYPE,)).results
+    assert only and all(r.kind == "folder" for r in only)
+
+
+@needs_sparse
+def test_the_folder_type_keeps_only_folders_and_all_of_them(tmp_path):
+    from infogrep.engine import FILE_TYPES
+
+    for name in ("Zebra", "Zebra/2024", "Zebra/2025", "Old zebra", "zebra notes"):
+        (tmp_path / name).mkdir(parents=True, exist_ok=True)
+        (tmp_path / name / "zebra.txt").write_text("zebra stripes")
+    cfg = Config.load(tmp_path)
+    cfg.dense.enabled = False
+    Indexer(cfg).reindex()
+    engine = SearchEngine(cfg)
+    folders = FILE_TYPES["folder"][1]
+
+    for mode in ("sparse", "hybrid"):
+        only = engine.search(mode, "zebra", k=10, exts=folders).results
+        assert {r.path for r in only} == {"Zebra", "Zebra/2024", "Zebra/2025", "Old zebra",
+                                          "zebra notes"}  # past the room for 3
+        assert all(r.kind == "folder" for r in only)
+    assert len(_folders(engine, "zebra")) == 3  # unfiltered, folders are still few
+    assert _folders(engine, "zebra", exts=("txt",)) == []

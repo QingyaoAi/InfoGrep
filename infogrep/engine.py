@@ -14,7 +14,7 @@ import threading
 from dataclasses import dataclass, field
 
 from .config import DEFAULT_IMAGE_TYPES, Config
-from .retrieval.base import Result, with_file_metadata
+from .retrieval.base import FOLDER_TYPE, Result, with_file_metadata
 from .retrieval.fusion import reciprocal_rank_fusion
 
 # Per-retriever candidate pool size for fusion (>= k so RRF has material to work with).
@@ -25,6 +25,7 @@ MODES = ("hybrid",) + ALL_RETRIEVERS
 
 # File-type filters the UIs offer: id -> (label, extensions). Between them they cover
 # every extension indexed by default; anything else is only reachable unfiltered.
+# "folder" keeps only folders (FOLDER_TYPE is no file's extension).
 FILE_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "pdf": ("PDF", ("pdf",)),
     "doc": ("Word", ("doc", "docx", "rtf", "odt")),
@@ -33,6 +34,7 @@ FILE_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "text": ("Text", ("txt", "md", "markdown", "rst", "tex")),
     "image": ("Images", tuple(DEFAULT_IMAGE_TYPES)),
     "data": ("JSON", ("json", "jsonl")),
+    "folder": ("Folders", (FOLDER_TYPE,)),
 }
 
 
@@ -186,7 +188,7 @@ class SearchEngine:
         for an unknown mode and ``FileNotFoundError`` when a single retriever's index
         is missing (hybrid instead skips missing backends). ``exclude`` names
         retrievers to leave out of a hybrid search; ``exts`` restricts the results to
-        files with those extensions (e.g. one of ``FILE_TYPES``).
+        files with those extensions (e.g. one of ``FILE_TYPES``; "folder" for folders).
         """
         if mode not in MODES:
             raise ValueError(f"unknown mode: {mode}")
@@ -194,7 +196,7 @@ class SearchEngine:
             return self.search_hybrid(query, k=k, prf=prf, exclude=exclude, exts=exts)
         # A few more than k, for the folders beyond the room for them to leave.
         results = self._run(mode, query, k + _folder_room(k), prf=prf, exts=exts)
-        return HybridResults(results=_few_folders(results, k), used=[mode])
+        return HybridResults(results=_few_folders(results, k, exts), used=[mode])
 
     # -- fused -------------------------------------------------------------
 
@@ -236,7 +238,7 @@ class SearchEngine:
         # Assemble in declaration order so used/skipped and fusion are deterministic.
         lists = [hits_by_name[name] for name in runnable if name in hits_by_name]
         out.used = [name for name in runnable if name in hits_by_name]
-        out.results = _fused(lists, k)
+        out.results = _fused(lists, k, exts)
         return out
 
     # -- knowledge-base building --------------------------------------------
@@ -330,12 +332,13 @@ def search_across(
     if not hybrid:
         if mode in failures:
             raise failures[mode]
-        return HybridResults(results=_few_folders(hits_by_name.get(mode, []), k), used=[mode])
+        return HybridResults(results=_few_folders(hits_by_name.get(mode, []), k, exts),
+                             used=[mode])
     out = HybridResults(results=[])
     for name, exc in failures.items():
         out.skipped[name] = str(exc) if isinstance(exc, FileNotFoundError) else f"error: {exc}"
     out.used = [name for name in names if name in hits_by_name]
-    out.results = _fused([hits_by_name[name] for name in out.used], k)
+    out.results = _fused([hits_by_name[name] for name in out.used], k, exts)
     return out
 
 
@@ -346,9 +349,10 @@ def _folder_room(k: int) -> int:
     return max(3, k // 4)
 
 
-def _few_folders(results: list[Result], k: int) -> list[Result]:
-    """The best ``k`` of ``results``, keeping only the best :func:`_folder_room` folders."""
-    room = _folder_room(k)
+def _few_folders(results: list[Result], k: int, exts: tuple = ()) -> list[Result]:
+    """The best ``k`` of ``results``, keeping only the best :func:`_folder_room` folders
+    (any number of them when the search is for folders)."""
+    room = k if FOLDER_TYPE in exts else _folder_room(k)
     out: list[Result] = []
     for result in results:
         if result.kind == "folder":
@@ -361,11 +365,11 @@ def _few_folders(results: list[Result], k: int) -> list[Result]:
     return out
 
 
-def _fused(lists: list[list[Result]], k: int) -> list[Result]:
+def _fused(lists: list[list[Result]], k: int, exts: tuple = ()) -> list[Result]:
     """The retrievers' lists fused into the best ``k`` (with room for only a few folders)."""
     if not lists:
         return []
-    return _few_folders(reciprocal_rank_fusion(lists, top_n=sum(map(len, lists))), k)
+    return _few_folders(reciprocal_rank_fusion(lists, top_n=sum(map(len, lists))), k, exts)
 
 
 def _sparse_across(

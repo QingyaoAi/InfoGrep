@@ -20,7 +20,8 @@ from .graph import ROOT
 # The shape of a folder's document. An index whose folders were written in another one
 # (or before folders were searchable) has them all written afresh on its next reindex,
 # each replacing the old by its id, so folder_id must keep giving the same ids.
-FORMAT = "1"
+# 2: an indexed "kind" field, so a search can keep only folders.
+FORMAT = "2"
 _MAX_ENTRIES = 200  # names listed per folder: the largest hold thousands
 
 
