@@ -201,3 +201,83 @@ def test_the_memory_note_is_no_source_for_itself(tmp_path):
     mem = FormMemory.load()
     mem.learn([_found(docs, "姓名", "张三", "cv.md")])
     assert mem.learn([{"name": "手机", "value": "186", "source": str(mem.note)}]) == 0
+
+
+# -- what each page was given ---------------------------------------------------------
+
+PAGE = "https://conf.example/register"
+FORM = [
+    {"id": "f1", "kind": "text", "label": "Full name", "section": "Applicant"},
+    {"id": "f2", "kind": "text", "label": "Address"},
+    {"id": "f3", "kind": "select", "label": "Registration type", "options": ["Student", "Full"]},
+    {"id": "f4", "kind": "text", "label": "ID number"},
+    {"id": "f5", "kind": "text", "label": "Full name", "section": "Emergency contact"},
+]
+
+
+def test_a_page_filled_in_again_takes_what_it_was_given(tmp_path):
+    from infogrep.memory import PageAnswers
+
+    docs = _files(tmp_path, **{"cv.md": "x", "id.md": "y"})
+    memory_ = FormMemory.load()
+    memory_.learn([_found(docs, "身份证号", "110101199001011234", "id.md", sensitive=True)])
+    PageAnswers.load().keep(PAGE, FORM, [
+        {"id": "f1", "value": "Zhang San", "source": str(docs / "cv.md")},
+        {"id": "f2", "value": "Room 1, Example Building"},
+        {"id": "f4", "value": "110101199001011234", "remembered": "身份证号"},
+    ], asked={"f3", "f5"}, memory=memory_)
+    kept = (fill.fill_home() / "pages.json").read_text()
+    assert "110101199001011234" not in kept  # a remembered fact is kept by its name
+    assert stat.S_IMODE((fill.fill_home() / "pages.json").stat().st_mode) == 0o600
+
+    # The page again, now with a new field: only that one is left to ask about.
+    again = FORM + [{"id": "f6", "kind": "text", "label": "Dietary needs"}]
+    known, ask = PageAnswers.load().recall(PAGE, again, FormMemory.load())
+    assert known == [
+        {"id": "f1", "value": "Zhang San", "again": True, "source": str(docs / "cv.md")},
+        {"id": "f2", "value": "Room 1, Example Building", "again": True},
+        {"id": "f4", "value": "110101199001011234", "again": True,
+         "source": str(docs / "id.md"), "remembered": "身份证号"},
+    ]
+    # Nothing was found for f3 and f5 last time: they aren't asked about again.
+    assert ask == [{"id": "f6", "kind": "text", "label": "Dietary needs",
+                    "section": "Emergency contact"}]  # in the part of the form it is in
+    assert PageAnswers.load().recall("https://other.example/", again, FormMemory.load()) == ([], again)
+
+
+def test_a_pages_answers_follow_the_memory_and_the_page(tmp_path):
+    from infogrep import memory as memory_module
+    from infogrep.memory import PageAnswers
+
+    docs = _files(tmp_path, **{"cv.md": "x"})
+    mem = FormMemory.load()
+    mem.learn([_found(docs, "手机", "186", "cv.md")])
+    PageAnswers.load().keep(PAGE, FORM, [
+        {"id": "f1", "value": "186", "remembered": "手机"},
+        {"id": "f2", "value": "Room 1"},
+        {"id": "f3", "value": "Student"},
+    ], asked=set(), memory=mem)
+
+    # The user changes the fact: the page gets it as it is now.
+    mem.note.write_text(mem.note.read_text().replace("- 手机：186", "- 手机：139"))
+    known, _ = PageAnswers.load().recall(PAGE, FORM, FormMemory.load())
+    assert known[0]["value"] == "139"
+
+    # A value the page didn't take is asked about again; the others stay.
+    PageAnswers.load().keep(PAGE, FORM, [], asked=set(), memory=FormMemory.load(),
+                            failed={"f3"})
+    known, ask = PageAnswers.load().recall(PAGE, FORM, FormMemory.load())
+    assert [k["id"] for k in known] == ["f1", "f2"]
+    assert [a["id"] for a in ask] == ["f3", "f4", "f5"]
+
+    # The fact forgotten: asked about again too.
+    mem = FormMemory.load()
+    mem.note.write_text("\n".join(line for line in mem.note.read_text().splitlines()
+                                  if not line.startswith("- 手机")))
+    _, ask = PageAnswers.load().recall(PAGE, FORM, FormMemory.load())
+    assert "f1" in [a["id"] for a in ask]
+
+    # And a month on, the page is filled in afresh.
+    pages = PageAnswers.load()
+    pages.pages[PAGE]["when"] -= (memory_module.PAGE_DAYS + 1) * 86400
+    assert pages.recall(PAGE, FORM, FormMemory.load()) == ([], FORM)

@@ -645,3 +645,46 @@ def test_a_notes_toggle_is_offered_only_where_a_vault_is_found(tmp_path, monkeyp
         assert [i["kb"] for i in _q(port, "/api/indexes")["indexes"]] == [True]
     finally:
         httpd.shutdown()
+
+
+def test_fill_api_takes_what_a_page_was_given_last_time(tmp_path, monkeypatch):
+    import infogrep.fill
+
+    docs = _indexed_dir(tmp_path)
+    monkeypatch.setattr(infogrep.fill, "start", _FakeFill)
+    _filled.clear()
+    form = {**_FORM, "fields": _FORM["fields"] + [{"id": "f3", "kind": "text", "label": "Diet"}]}
+    page = {"page": form["page"]}
+    httpd, port = _start(docs)
+    try:
+        # Not from a web page.
+        refused = _post_form(port, "/api/fill/kept", {**page, "fields": form["fields"]},
+                             origin="https://evil.example")
+        assert refused["ok"] is False
+        kept = _post_form(port, "/api/fill/kept", {
+            **page, "fields": form["fields"],
+            "filled": [{"id": "f1", "value": "Ada", "source": str(docs / "berry.txt")}],
+            "asked": ["f2"],  # the agent had nothing for it
+        }, origin=_EXTENSION)
+        assert kept == {"ok": True}
+
+        # f1 is taken as last time, f2 isn't asked again: only f3 goes to the agent.
+        job = _post_form(port, "/api/fill", form, origin=_EXTENSION)
+        assert job["fields"] == 3
+        state = _filled_in(port, job["id"], "done")
+        assert [f["id"] for f in _filled[0].fields] == ["f3"]
+        assert state["values"][0] == {"id": "f1", "value": "Ada", "again": True,
+                                      "source": str(docs / "berry.txt")}
+
+        # Every field seen last time: no agent at all.
+        _post_form(port, "/api/fill/kept", {**page, "fields": form["fields"], "filled": [],
+                                            "asked": ["f3"]}, origin=_EXTENSION)
+        job = _post_form(port, "/api/fill", form, origin=_EXTENSION)
+        state = _filled_in(port, job["id"], "done")
+        assert len(_filled) == 1 and [v["id"] for v in state["values"]] == ["f1"]
+
+        # Looked up afresh on request: every field goes to the agent.
+        _post_form(port, "/api/fill", {**form, "reuse": False}, origin=_EXTENSION)
+        assert [f["id"] for f in _filled[1].fields] == ["f1", "f2", "f3"]
+    finally:
+        httpd.shutdown()

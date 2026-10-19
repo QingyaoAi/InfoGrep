@@ -834,42 +834,70 @@ def _make_handler(directory: Path):
         """Have a dsh agent work out what goes in a web form (see :mod:`infogrep.fill`).
 
         ``form`` is what the browser extension read off the page: ``page``, ``fields``, the
-        user's ``note``, ``changed`` for a later round of the same form, and ``memory``:
-        false to leave what is remembered about the user (:mod:`infogrep.memory`) out of
-        it. The job ends with a value for each field the agent could fill, and ``learned``,
-        how many remembered facts the agent's findings added or changed.
+        user's ``note``, ``changed`` for a later round of the same form, ``memory``: false
+        to leave what is remembered about the user (:mod:`infogrep.memory`) out of it, and
+        ``reuse``: false to look up afresh what the page was given last time. The job ends
+        with a value for each field that could be filled (``again`` on one the page had
+        last time), and ``learned``, how many remembered facts the agent's findings added
+        or changed. A page whose fields were all seen last time doesn't need the agent.
         """
         from . import fill
-        from .memory import FormMemory
+        from .memory import FormMemory, PageAnswers
 
         fields = fill.clean_fields(form.get("fields"))
         if not fields:
             return {"ok": False, "error": "no fields to fill in"}
         target = None if everywhere else engine_for(d).config.target_dir
         remember = form.get("memory") is not False
-        # The first form of a conversation is told what is remembered; later ones have it.
-        brief = FormMemory.load().brief(newer=newer_mention) if remember and not session else ""
+        page = form.get("page") if isinstance(form.get("page"), dict) else {}
+        known, ask = [], fields
+        if remember and form.get("reuse") is not False:
+            known, ask = PageAnswers.load().recall(fill._clip(page.get("url"), 1000), fields,
+                                                   FormMemory.load())
 
         def done(event: dict) -> dict:
-            values, note = fill.parse(event["text"], fields)
+            values, note = fill.parse(event["text"], ask)
             learned = 0
             if remember:
                 memory = FormMemory.load()  # afresh: the note may have been edited meanwhile
                 values = memory.reveal(values)
                 learned = memory.learn(fill.parse_facts(event["text"]))
             values = [v for v in values if "value" in v]  # a fact it named, not remembered
-            return {"values": fill.mark_copied(values, fields), "note": note, "learned": learned}
+            return {"values": known + fill.mark_copied(values, ask), "note": note,
+                    "learned": learned}
 
-        started = start_job(
-            filling,
-            lambda: fill.start(form.get("page"), fields, form.get("note"), directory=target,
-                               session=session or None, server=server,
-                               changed=form.get("changed") is True, memory=brief),
-            {"values": [], "note": "", "session": session, "learned": 0},
-            done,
-        )
-        # How many of the fields sent the agent is shown: a very long form loses its last.
+        def make():
+            if not ask:
+                return _AllKnown()
+            # The first form of a conversation is told what is remembered; later ones have it.
+            brief = FormMemory.load().brief(newer=newer_mention) if remember and not session else ""
+            return fill.start(page, ask, form.get("note"), directory=target,
+                              session=session or None, server=server,
+                              changed=form.get("changed") is True, memory=brief)
+
+        started = start_job(filling, make, {"values": [], "note": "", "session": session,
+                                            "learned": 0}, done)
+        # How many of the fields sent were taken on: a very long form loses its last.
         return {**started, "fields": len(fields)} if started["ok"] else started
+
+    def keep_answers(form: dict) -> dict:
+        """Note what went into a page's fields, for the next time it is filled in."""
+        from . import fill
+        from .memory import FormMemory, PageAnswers
+
+        page = form.get("page") if isinstance(form.get("page"), dict) else {}
+        url = fill._clip(page.get("url"), 1000)
+        if not url:
+            return {"ok": False, "error": "no page"}
+        fields = fill.clean_fields(form.get("fields"))
+        def ids(key: str) -> set[str]:
+            return {a for a in form.get(key) or [] if isinstance(a, str)}
+
+        filled = [f for f in form.get("filled") or []
+                  if isinstance(f, dict) and isinstance(f.get("id"), str) and "value" in f]
+        PageAnswers.load().keep(url, fields, filled, ids("asked"), FormMemory.load(),
+                                failed=ids("failed"))
+        return {"ok": True}
 
     class Handler(BaseHTTPRequestHandler):
         # Quiet by default (no per-request stderr logging).
@@ -945,6 +973,8 @@ def _make_handler(directory: Path):
                 self._json(self._start_fill(qs))
             elif parsed.path == "/api/fill/cancel":
                 self._json(cancel_job(filling))
+            elif parsed.path == "/api/fill/kept":  # what went into a page, for next time
+                self._json(self._from_extension() or keep_answers(self._body()))
             elif parsed.path == "/api/schedule":
                 self._json(self._set_schedule(qs))
             elif parsed.path == "/api/forget":
@@ -961,13 +991,19 @@ def _make_handler(directory: Path):
                 data = None
             return data if isinstance(data, dict) else {}
 
-        def _start_fill(self, qs: dict) -> dict:
-            # The browser extension asks for this, from its own pages. A script on a web
-            # page can post here as well (it could not read the result): refuse it, so that
-            # no site can set the agent to work on the user's files.
+        def _from_extension(self) -> dict | None:
+            """None for a request from the browser extension's own pages; else a refusal.
+            A script on a web page can post here as well (it could not read the result):
+            refused, so that no site can set the agent to work, or write what is kept."""
             origin = self.headers.get("Origin")
             if origin and not origin.startswith("chrome-extension://"):
                 return {"ok": False, "error": "form filling is for the InfoGrep extension"}
+            return None
+
+        def _start_fill(self, qs: dict) -> dict:
+            refused = self._from_extension()
+            if refused:
+                return refused
             return start_fill(
                 self._body(),
                 qs.get("dir", [None])[0],
@@ -1087,6 +1123,19 @@ def _make_handler(directory: Path):
                 return {"error": f"{type(exc).__name__}: {exc}", "results": []}
 
     return Handler
+
+
+class _AllKnown:
+    """Stands in for the agent when every field of a page was seen the last time it was
+    filled in: it answers at once, with nothing to add."""
+
+    cancelled = False
+
+    def events(self):
+        yield {"type": "answer", "text": '{"fields": [], "note": ""}', "sources": []}
+
+    def cancel(self) -> None:
+        self.cancelled = True
 
 
 def _exit_when_parent_dies() -> None:

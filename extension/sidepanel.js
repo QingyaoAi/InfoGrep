@@ -249,7 +249,8 @@ function busy(on) {
   }
 }
 
-async function fillPage() {
+// `fresh` looks everything up again, instead of taking what the page was given last time.
+async function fillPage(fresh = false) {
   if (run || !(await connect())) return;
   const first = await scan();
   if (!first || !first.fields.length) return;
@@ -258,7 +259,7 @@ async function fillPage() {
     where: new Map(first.where), fields: new Map(first.fields.map(f => [f.id, f])),
     sent: new Map(),  // field id -> its signature when the agent was last shown it
     rows: new Map(),  // field id -> {field, value, source, error, offered}
-    notes: [], round: 0, cut: 0, learned: 0, began: Date.now(), stopped: false,
+    notes: [], round: 0, cut: 0, learned: 0, began: Date.now(), stopped: false, fresh,
   };
   busy(true);
   let failure = '';
@@ -280,7 +281,33 @@ async function fillPage() {
     if (run === mine) run = null;
     busy(false);
   }
+  await keep(mine);
   report(mine, failure);
+}
+
+// Tell the server what went into the page, so that filling it in again can take that
+// without asking the agent: the values that took, the fields the agent had nothing for,
+// and the ones whose value didn't take (asked about again next time).
+async function keep(mine) {
+  if (!$('memory').checked || !mine.rows.size) return;
+  const rows = [...mine.rows.values()];
+  const given = new Set(rows.map(row => row.field.id));
+  try {
+    await api('/api/fill/kept', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        page: { url: mine.url },
+        fields: [...mine.fields.values()].sort((a, b) => number(a.id) - number(b.id)),
+        filled: rows.filter(row => !row.error).map(({ field, value, source, remembered }) =>
+          ({ id: field.id, value, source, remembered })),
+        asked: [...mine.sent.keys()].filter(id => !given.has(id)),
+        failed: rows.filter(row => row.error && row.error !== 'kept').map(row => row.field.id),
+      }),
+    });
+  } catch {
+    // not kept: the next fill of this page asks the agent, as this one did
+  }
 }
 
 // One round with the agent: show it the fields, follow its steps, and return its reply.
@@ -302,6 +329,7 @@ async function consult(mine, fields) {
         note: $('note').value.trim(),
         changed: mine.round > 1,  // the next round of the same form, in the same conversation
         memory: $('memory').checked,
+        reuse: !mine.fresh,
       }),
     });
   } catch (error) {
@@ -345,10 +373,10 @@ async function consult(mine, fields) {
 async function putValues(mine, values) {
   const overwrite = $('overwrite').checked;
   const typed = [];
-  for (const { id, value, source, copied, remembered } of values) {
+  for (const { id, value, source, copied, remembered, again } of values) {
     const field = mine.fields.get(id);
     if (!field) continue;
-    const row = { field, value, source, remembered, error: '' };
+    const row = { field, value, source, remembered, again, error: '' };
     mine.rows.set(id, row);
     if ('value' in field && !overwrite) row.error = 'kept';
     else if (field.kind === 'richtext' && !copied) row.error = 'unsourced';
@@ -435,7 +463,7 @@ async function stop() {
   }
 }
 
-function rowOf(mine, { field, value, source, remembered, error }) {
+function rowOf(mine, { field, value, source, remembered, again, error }) {
   const prose = field.kind === 'richtext' && !error;
   const row = el('div', 'row ' + (!error ? (prose ? 'ok prose' : 'ok') : error === 'kept' ? 'kept' : 'bad'));
   row.title = 'Show this field on the page';
@@ -449,11 +477,12 @@ function rowOf(mine, { field, value, source, remembered, error }) {
   } else if (error) {
     row.append(el('div', 'why', WHY[error] || error));
   }
-  if (source) {
-    const from = el('div', 'src', (remembered ? 'remembered, from ' : 'from ') +
-      source.split('/').pop());
-    from.title = source;
-    if (source.startsWith('/')) {
+  if (source || again) {
+    const file = source ? source.split('/').pop() : '';
+    const from = el('div', 'src', again ? 'as last time on this page' + (file ? `, from ${file}` : '')
+      : (remembered ? 'remembered, from ' : 'from ') + file);
+    from.title = source || '';
+    if (source && source.startsWith('/')) {
       from.classList.add('link');
       from.title += '\nClick to show it in its folder';
       from.addEventListener('click', event => {
@@ -488,6 +517,19 @@ function report(mine, failure) {
     results.append(el('div', 'left',
       `Left empty (${empty.length}): ` + empty.map(nameOf).join(' · ')));
   }
+  const again = rows.filter(row => row.again && !row.error).length;
+  if (again) {
+    const line = el('div', 'learned', `${again} of these went in as on the last visit to this ` +
+      'page, without asking the agent. ');
+    const fresh = el('a', '', 'Look everything up again');
+    fresh.href = '#';
+    fresh.addEventListener('click', event => {
+      event.preventDefault();
+      fillPage(true);
+    });
+    line.append(fresh);
+    results.append(line);
+  }
   if (mine.learned) {
     results.append(el('div', 'learned', `Remembered ${mine.learned} new or updated ` +
       `fact${mine.learned > 1 ? 's' : ''} about you for the next form.`));
@@ -517,7 +559,7 @@ async function init() {
   $('memory').checked = saved.memory !== false;
   windowId = (await chrome.windows.getCurrent()).id;
 
-  $('fill').addEventListener('click', fillPage);
+  $('fill').addEventListener('click', () => fillPage());
   $('stop').addEventListener('click', stop);
   $('rescan').addEventListener('click', () => scan());
   $('retry').addEventListener('click', async () => {

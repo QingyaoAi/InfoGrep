@@ -17,6 +17,10 @@ also when newer files mention it, or when it was last checked half a year ago. S
 facts are too sensitive to send to the model with every form (ID, passport and bank
 numbers): the agent is only told that they are remembered, and the server puts the value
 in when the agent names the fact for a field.
+
+Beside the facts, :class:`PageAnswers` keeps what each page's fields were given, so that
+filling the same page in again (after a reload, say) takes what went in last time without
+asking the agent at all, and asks it only about the fields it hasn't seen.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import os
 import re
 import time
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
@@ -333,3 +338,115 @@ class FormMemory:
             "path": str(self.note), "facts": len(self.facts),
             "url": f"obsidian://open?path={quote(str(self.note))}" if in_vault else "",
         }
+
+
+# -- what each page was given ---------------------------------------------------------
+
+PAGE_DAYS = 30  # a page's answers are taken again for this long after it was filled in
+MAX_PAGES = 200
+
+
+def _keyed(fields: list[dict]) -> list[tuple[str, str]]:
+    """Each field's key, the same on the next visit to the page (what kind of field it is,
+    its label and name, the part of the form it is in, and which of its like it is), and
+    that part of the form: the extension names a section only where one begins."""
+    out, seen, section = [], Counter(), ""
+    for field in fields:
+        section = field.get("section", section)
+        base = json.dumps([field.get("kind"), field.get("label", ""), field.get("name", ""),
+                           section], ensure_ascii=False)
+        seen[base] += 1
+        out.append((f"{base}#{seen[base]}", section))
+    return out
+
+
+class PageAnswers:
+    """What went into the fields of each page InfoGrep filled in, by the page's address
+    (``pages.json`` beside the memory's record). An answer that was a remembered fact is
+    kept as the fact's name, so it is the fact as it is now that goes in next time, and a
+    sensitive value isn't kept twice."""
+
+    def __init__(self, path: Path, pages: dict):
+        self.path = path
+        self.pages = pages  # url -> {"when", "fields": {key: {value, source} | {memory} | {nothing}}}
+
+    @classmethod
+    def load(cls) -> PageAnswers:
+        from .fill import fill_home
+
+        path = fill_home() / "pages.json"
+        try:
+            pages = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pages = {}
+        return cls(path, pages if isinstance(pages, dict) else {})
+
+    def recall(self, url: str, fields: list[dict], memory: FormMemory) -> tuple[list[dict], list[dict]]:
+        """The values the page's fields were given last time, and the fields to ask the agent
+        about: the ones it hasn't been asked about on this page. One it found nothing for
+        then is in neither. Nothing is recalled for a page filled in over PAGE_DAYS ago."""
+        page = self.pages.get(url) if url else None
+        if not page or time.time() - page.get("when", 0) > PAGE_DAYS * 86400:
+            return [], fields
+        known, ask, told = [], [], ""
+        for field, (key, section) in zip(fields, _keyed(fields)):
+            entry = page["fields"].get(key)
+            fact = None
+            if entry and entry.get("memory"):
+                fact = memory.facts.get(_key(entry["memory"]))
+                if fact is None:  # forgotten since: the agent finds it afresh
+                    entry = None
+            if entry is None:
+                if section and section != told:  # the part of the form the field is in
+                    field = {**field, "section": section}
+                told = section
+                ask.append(field)
+                continue
+            if entry.get("nothing"):
+                continue
+            value = fact["value"] if fact is not None else entry.get("value")
+            again = {"id": field["id"], "value": value, "again": True}
+            source = (fact or entry).get("source")
+            if source:
+                again["source"] = source
+            if fact is not None:
+                again["remembered"] = fact["name"]
+            if field.get("kind") == "richtext":
+                again["copied"] = True  # checked word for word when it went in
+            known.append(again)
+        return known, ask
+
+    def keep(self, url: str, fields: list[dict], filled: list[dict], asked: set[str],
+             memory: FormMemory, failed: set[str] = frozenset()) -> None:
+        """Note what went into a page: ``filled`` (the values that took), and the fields in
+        ``asked`` that the agent had nothing for. A field in ``failed``, whose value didn't
+        take, is asked about again next time; what any other field was given before stays."""
+        if not url:
+            return
+        took = {entry["id"]: entry for entry in filled if isinstance(entry, dict)}
+        before = (self.pages.get(url) or {}).get("fields", {})
+        kept: dict[str, dict] = {}
+        for field, (key, _) in zip(fields, _keyed(fields)):
+            entry = took.get(field["id"])
+            if entry is not None:
+                fact = memory.facts.get(_key(entry["remembered"])) if entry.get("remembered") else None
+                if fact is not None:
+                    kept[key] = {"memory": fact["name"]}  # the fact, as it will be then
+                else:
+                    kept[key] = {"value": entry["value"]}
+                    if entry.get("source"):
+                        kept[key]["source"] = entry["source"]
+            elif field["id"] in asked:
+                kept[key] = {"nothing": True}
+            elif key in before and field["id"] not in failed:
+                kept[key] = before[key]
+        self.pages[url] = {"when": time.time(), "fields": kept}
+        for old in sorted(self.pages, key=lambda u: self.pages[u].get("when", 0))[:-MAX_PAGES]:
+            del self.pages[old]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        save_text(self.path, json.dumps(self.pages, ensure_ascii=False, indent=1))
+        os.chmod(self.path, 0o600)
+
+    def forget(self, url: str) -> None:
+        if self.pages.pop(url, None) is not None:
+            save_text(self.path, json.dumps(self.pages, ensure_ascii=False, indent=1))

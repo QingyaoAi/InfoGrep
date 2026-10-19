@@ -100,6 +100,24 @@ InfoGrep's own record of the facts (when each was checked, the state of its file
 InfoGrep last wrote, which is how your edits show) is `~/.infogrep/ask/fill/memory.json`,
 readable only by you.
 
+### The same page again
+
+Facts are about you, not about a form. A form also asks things that only make sense on
+it, and in its own wording: your address in English, the salutation it offers, a field that
+nothing in your files answers. So each page also keeps what went into its fields
+(`~/.infogrep/ask/fill/pages.json`, readable only by you), by its address. Fill in the same
+page again, after a reload say, and:
+
+- what went in last time, and the page took, goes in again without asking the agent;
+- a field the agent found nothing for last time isn't asked about again;
+- only fields it hasn't seen go to the agent, and a page with none takes about a second.
+
+An answer that was a remembered fact is kept as that fact, so if you change the fact in the
+note, the page gets the new value; a sensitive number isn't kept a second time. The panel
+marks these rows *as last time on this page*, and **Look everything up again** asks the agent
+about every field once more, for a page whose answers you want redone. A page's answers are
+used for 30 days after it was last filled in.
+
 ## What leaves your machine
 
 Only when you press the button: the page's title and address (without its query string),
