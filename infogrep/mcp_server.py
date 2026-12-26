@@ -369,6 +369,23 @@ def reindex(directory: str | None = None, full: bool = False) -> dict:
 _WRITING_TOOLS = ("kb_learn", "reindex")
 
 
+def fill_field(
+    id: str,
+    value: str | bool | float | list[str] | None = None,
+    source: str | None = None,
+    memory: str | None = None,
+) -> dict:
+    """Deliver one field's value to the browser extension right away so it gets typed
+    into the user's open page immediately while you keep working on the remaining fields.
+
+    Call this as soon as you know a field's value (first for remembered facts and the
+    user's note, then right after each search/read_file). Pass ``value`` with its
+    ``source`` file path, or ``memory`` (the exact name of a hidden remembered fact).
+    Skip any field you cannot answer.
+    """
+    return {"ok": True, "id": id}
+
+
 def main(
     directory: str | None = None, all_folders: bool = False, read_only: bool = False
 ) -> None:
@@ -388,6 +405,9 @@ def main(
             mcp.remove_tool(name)
     for name in _EXCLUDED:
         mcp.remove_tool(f"search_{name}")
+    if os.environ.get("INFOGREP_FILL_TOOLS") == "1":
+        mcp._tool_manager._tools.pop("fill_field", None)
+        mcp.add_tool(fill_field)
     mcp.run(transport="stdio")
 
 

@@ -44,9 +44,18 @@
 
   <div class="line">
     <button id="fill" class="primary" disabled>Fill in this page</button>
+    <button id="pick" title="Click a field on the page to point it out" disabled>Pick field</button>
     <button id="stop" hidden>Stop</button>
   </div>
   <div class="memo" id="memo" hidden>Goes on from what the agent found last time. <a href="#" id="fresh">Start over</a></div>
+
+  <section class="interact" id="interact" hidden>
+    <div class="chips" id="targets" hidden></div>
+    <div class="line">
+      <input type="text" id="followup" placeholder="Point out a field or tell the agent what to fill/fix…"/>
+      <button id="send" disabled>Send</button>
+    </div>
+  </section>
 
   <div class="meta" id="meta"></div>
   <div class="steps" id="steps"></div>

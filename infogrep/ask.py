@@ -40,6 +40,34 @@ TIMEOUT_S = 600  # a question still unanswered after this long is stopped
 # gets a bare PATH with neither on it.
 _BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin")
 
+# dsh-base plugins turned off so ask/fill agents can only call mcp__infogrep__* tools
+# (no bash/opencli, skills, AGENTS.md, web fetch/search, direct fs, or subagents).
+_DISABLED_PLUGINS = (
+    "agent-instructions",
+    "skill",
+    "skill-filesystem",
+    "tool-skill",
+    "upstream-skills",
+    "tool-bash",
+    "tool-pwsh",
+    "tool-jobs",
+    "tool-web",
+    "tool-fs",
+    "tool-fs-search",
+    "agent-team",
+    "tool-agent-team",
+    "tool-subagent",
+    "tool-subagent-fork",
+    "tool-subagent-control",
+    "tool-subagent-list-agents",
+    "tool-workflow",
+    "tool-goal",
+    "tool-todo",
+    "tool-working-directory",
+    "plan-mode",
+    "mcp-resources",
+)
+
 _PROMPT = """\
 You are answering a question about the user's own files. InfoGrep has indexed them, and \
 its tools are available to you as mcp__infogrep__*.
@@ -146,6 +174,20 @@ def patch_text() -> str:
         "  name: '@deepseek-ai/dsh-storage-json'\n"
         "  config:\n"
         f"    root: {quote(str(home / 'storages'))}\n"
+        "# dsh's headless profile switches off the saved credential store; turn it back on so\n"
+        "# keys and sign-ins saved in dsh's UI work (falling back to DEEPSEEK_API_KEY in env).\n"
+        "- id: credentials\n"
+        "  disabled: false\n"
+        "- id: authorization\n"
+        "  disabled: false\n"
+        "- id: deepseek-account\n"
+        "  disabled: false\n"
+        "# Drop the coding-agent persona and disable every non-InfoGrep tool, skill, and\n"
+        "# instruction layer so ask/fill cannot run shell commands or open browsers.\n"
+        "- id: system-prompt\n"
+        "  config:\n"
+        "    personaPrefix: ''\n"
+        + "".join(f"- id: {row_id}\n  disabled: true\n" for row_id in _DISABLED_PLUGINS)
     )
 
 
@@ -287,6 +329,7 @@ class Ask:
         timeout: float = TIMEOUT_S,
         template: str = _PROMPT,
         patches: Sequence[Path] = (),
+        extra_env: dict[str, str] | None = None,
     ):
         exe = dsh_command()
         if exe is None:
@@ -315,6 +358,9 @@ class Ask:
             env.pop("INFOGREP_DIR", None)
         if server:
             env["INFOGREP_SERVER"] = server
+        env.pop("INFOGREP_FILL_TOOLS", None)
+        if extra_env:
+            env.update(extra_env)
 
         command = [exe, "--profile", PROFILE, "--patch", str(write_patch())]
         for patch in patches:
@@ -365,7 +411,15 @@ class Ask:
                     self.session = event.get("sessionId")
                     yield {"type": "session", "id": self.session}
                 elif kind == "tool_call":
-                    yield {"type": "step", "text": _describe(event)}
+                    tool = str(event.get("tool") or "")
+                    if tool.rsplit("__", 1)[-1] == "fill_field":
+                        yield {
+                            "type": "fill",
+                            "input": event.get("input") if isinstance(event.get("input"), dict) else {},
+                            "truncated": bool(event.get("truncated")),
+                        }
+                    else:
+                        yield {"type": "step", "text": _describe(event)}
                 elif kind == "error":
                     failure = event.get("message")
                 elif kind == "final":

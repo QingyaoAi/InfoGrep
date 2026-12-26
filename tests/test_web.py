@@ -482,10 +482,11 @@ class _FakeFill:
     reply = '{"fields": [{"id": "f1", "value": "Ada", "source": "/docs/cv.pdf"}], "note": "ok"}'
 
     def __init__(self, page, fields, note="", directory=None, session=None, server=None,
-                 changed=False, memory=""):
+                 changed=False, memory="", instruction="", targeted=False):
         self.page, self.fields, self.note = page, fields, note
         self.directory, self.session, self.server = directory, session, server
         self.changed, self.memory = changed, memory
+        self.instruction, self.targeted = instruction, targeted
         self.cancelled = False
         _filled.append(self)
 
@@ -649,6 +650,124 @@ def test_fill_api_remembers_what_the_agent_found_and_tells_the_next_form(tmp_pat
         # A later form of the same conversation already knows: it isn't told again.
         _post_form(port, "/api/fill?session=session-form", _FORM, origin=_EXTENSION)
         assert _filled[3].memory == ""
+    finally:
+        httpd.shutdown()
+
+
+def test_fill_api_streams_known_and_fill_field_values_while_running(tmp_path, monkeypatch):
+    import threading
+
+    import infogrep.fill
+    from infogrep.memory import FormMemory, PageAnswers
+
+    docs = _indexed_dir(tmp_path)
+    gate = threading.Event()
+    step1 = threading.Event()
+
+    class _StreamingFill:
+        def __init__(self, page, fields, note="", directory=None, session=None, server=None,
+                     changed=False, memory=""):
+            self.cancelled = False
+
+        def events(self):
+            yield {"type": "session", "id": "session-stream"}
+            yield {"type": "fill", "input": {"id": "f2", "memory": "身份证号"}, "truncated": False}
+            yield {"type": "fill", "input": {"id": "f3", "value": "blueberries are rich in antioxidants",
+                                             "source": str(docs / "berry.txt")}, "truncated": False}
+            # Duplicate of f2: ignored because f2 was already revealed and streamed.
+            yield {"type": "fill", "input": {"id": "f2", "value": "dup"}, "truncated": False}
+            # Truncated event: deferred to final lossless JSON.
+            yield {"type": "fill", "input": {"id": "f4", "value": "cut"}, "truncated": True}
+            step1.set()
+            gate.wait(5)
+            # Plain-text closing message is accepted because streamed values already arrived.
+            yield {"type": "answer", "text": "All known fields were streamed.", "sources": []}
+
+        def cancel(self):
+            self.cancelled = True
+            gate.set()
+
+    monkeypatch.setattr(infogrep.fill, "start", _StreamingFill)
+    httpd, port = _start(docs)
+    try:
+        mem = FormMemory.load()
+        mem.learn([{"name": "身份证号", "value": "110101", "source": str(docs / "car.txt"),
+                    "sensitive": True}])
+        url = "https://example.org/stream"
+        f_known = {"id": "f1", "kind": "text", "label": "Cached"}
+        f_secret = {"id": "f2", "kind": "text", "label": "ID"}
+        f_prose = {"id": "f3", "kind": "richtext", "label": "Bio"}
+        f_trunc = {"id": "f4", "kind": "text", "label": "Long"}
+        PageAnswers.load().keep(
+            url, [f_known], [{"id": "f1", "value": "FromLastTime", "source": str(docs / "berry.txt")}],
+            {"f1"}, mem,
+        )
+
+        form = {"page": {"title": "S", "url": url}, "fields": [f_known, f_secret, f_prose, f_trunc]}
+        job = _post_form(port, "/api/fill", form, origin=_EXTENSION)["id"]
+        assert step1.wait(5)
+
+        mid = {}
+        for _ in range(50):
+            mid = _q(port, f"/api/fill?id={job}")
+            if len(mid.get("values", [])) >= 3:
+                break
+            time.sleep(0.02)
+        assert mid["status"] == "running"
+        assert mid["values"] == [
+            {"id": "f1", "value": "FromLastTime", "again": True, "source": str(docs / "berry.txt")},
+            {"id": "f2", "value": "110101", "remembered": "身份证号", "source": str(docs / "car.txt")},
+            {"id": "f3", "value": "blueberries are rich in antioxidants",
+             "source": str(docs / "berry.txt"), "copied": True},
+        ]
+
+        gate.set()
+        done = _filled_in(port, job, "done")
+        assert done["values"] == mid["values"]
+        assert done["note"] == "All known fields were streamed."
+    finally:
+        gate.set()
+        httpd.shutdown()
+
+
+def test_fill_api_targeted_and_instruction_bypass_page_cache(tmp_path, monkeypatch):
+    import infogrep.fill
+    from infogrep.memory import FormMemory, PageAnswers
+
+    docs = _indexed_dir(tmp_path)
+    monkeypatch.setattr(infogrep.fill, "start", _FakeFill)
+    monkeypatch.setattr(_FakeFill, "reply",
+                        '{"fields": [{"id": "f1", "value": "NewVal"}], "note": "updated"}')
+    _filled.clear()
+    httpd, port = _start(docs)
+    try:
+        url = "https://example.org/interactive"
+        f1 = {"id": "f1", "kind": "text", "label": "Office"}
+        mem = FormMemory.load()
+        PageAnswers.load().keep(
+            url, [f1], [{"id": "f1", "value": "OldCached"}], {"f1"}, mem,
+        )
+
+        # Normal fill reuses cached value without invoking fill.start.
+        j1 = _post_form(port, "/api/fill", {"page": {"url": url}, "fields": [f1]},
+                        origin=_EXTENSION)["id"]
+        assert _filled_in(port, j1, "done")["values"] == [
+            {"id": "f1", "value": "OldCached", "again": True}
+        ]
+        assert _filled == []
+
+        # Targeted fill with instruction bypasses PageAnswers cache and forwards args.
+        j2 = _post_form(
+            port, "/api/fill",
+            {"page": {"url": url}, "fields": [f1],
+             "instruction": "Use room 614", "targeted": True},
+            origin=_EXTENSION,
+        )["id"]
+        done = _filled_in(port, j2, "done")
+        assert done["values"] == [{"id": "f1", "value": "NewVal"}]
+        assert len(_filled) == 1
+        assert _filled[0].instruction == "Use room 614"
+        assert _filled[0].targeted is True
     finally:
         httpd.shutdown()
 

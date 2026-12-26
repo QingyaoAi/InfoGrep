@@ -78,7 +78,12 @@ def test_patch_adds_the_agent_and_keeps_dsh_storage_under_infogrep_home(tmp_path
     assert "args: [ '-m', 'infogrep', 'mcp', '--read-only' ]" in text  # search tools only
     assert f"root: '{home / 'sessions'}'" in text
     assert f"root: '{home / 'storages'}'" in text
-    assert "disabled" not in text
+    for row_id in ("credentials", "authorization", "deepseek-account"):
+        assert f"- id: {row_id}\n  disabled: false\n" in text
+    assert f"- id: {dsh.ENTRY_ID}\n" not in text
+    assert "- id: system-prompt\n  config:\n    personaPrefix: ''\n" in text
+    for row_id in ask._DISABLED_PLUGINS:
+        assert f"- id: {row_id}\n  disabled: true\n" in text
 
 
 def test_patch_stands_in_for_a_server_already_registered_in_the_profile(tmp_path, monkeypatch):
@@ -273,3 +278,45 @@ def test_without_dsh_the_question_is_refused(monkeypatch):
     monkeypatch.setattr(ask, "dsh_command", lambda: None)
     with pytest.raises(ask.AskError, match="not installed"):
         ask.Ask("anything")
+
+
+def test_fill_field_events_are_yielded_separately_and_env_is_isolated(tmp_path, monkeypatch):
+    import json
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "dsh"
+    exe.write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+sys.stdin.read()
+with open(os.environ["RECORD"], "w") as fh:
+    json.dump({"INFOGREP_FILL_TOOLS": os.environ.get("INFOGREP_FILL_TOOLS")}, fh)
+def emit(**event):
+    print(json.dumps(event), flush=True)
+emit(type="session", sessionId="s-stream")
+emit(type="tool_call", callId="1", tool="mcp__infogrep__fill_field",
+     input={"id": "f1", "value": "Ada", "source": "/cv.pdf"})
+emit(type="tool_call", callId="2", tool="mcp__infogrep__fill_field",
+     input={"id": "f2", "value": "long..."}, truncated=True)
+emit(type="tool_call", callId="3", tool="mcp__infogrep__search_sparse",
+     input={"query": "email"})
+emit(type="final", text='{"fields": []}')
+''')
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    record = tmp_path / "rec.json"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("RECORD", str(record))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh-home"))
+    monkeypatch.setenv("INFOGREP_FILL_TOOLS", "1")
+
+    # Default Ask strips INFOGREP_FILL_TOOLS even if inherited from parent env.
+    list(ask.Ask("hi").events())
+    assert json.loads(record.read_text())["INFOGREP_FILL_TOOLS"] is None
+
+    events = list(ask.Ask("hi", extra_env={"INFOGREP_FILL_TOOLS": "1"}).events())
+    assert json.loads(record.read_text())["INFOGREP_FILL_TOOLS"] == "1"
+    assert [e for e in events if e["type"] == "fill"] == [
+        {"type": "fill", "input": {"id": "f1", "value": "Ada", "source": "/cv.pdf"}, "truncated": False},
+        {"type": "fill", "input": {"id": "f2", "value": "long..."}, "truncated": True},
+    ]
+    assert [e["text"] for e in events if e["type"] == "step"] == ["Searching “email”"]

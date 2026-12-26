@@ -750,12 +750,13 @@ def _make_handler(directory: Path):
             shutil.rmtree(idx)
         return {"ok": True, "dir": key}
 
-    def start_job(slot: dict, make, report: dict, done) -> dict:
+    def start_job(slot: dict, make, report: dict, done, on_event=None) -> dict:
         """Set a dsh agent to work in ``slot`` and follow it; poll it with job_state.
 
         One job runs in a slot at a time: starting another stops the one in flight.
         ``make`` starts the agent, ``report`` is what the job tells its client besides the
         agent's steps, and ``done`` turns the agent's answer into the rest of that.
+        ``on_event`` optionally handles extra streaming events while the job runs.
         """
         from .ask import AskError
 
@@ -775,15 +776,22 @@ def _make_handler(directory: Path):
         def work():
             try:
                 for event in run.events():
+                    kind = event["type"]
                     # Outside the lock: making sense of an answer may mean reading files.
-                    result = done(event) if event["type"] == "answer" else {}
+                    result = done(event) if kind == "answer" else {}
+                    extra = (on_event(event)
+                             if on_event is not None and kind not in ("session", "step", "answer")
+                             else None)
                     with state_lock:
-                        if event["type"] == "session":
+                        if kind == "session":
                             job["session"] = event["id"]
-                        elif event["type"] == "step":
+                        elif kind == "step":
                             job["steps"].append(event["text"])
-                        elif event["type"] == "answer":
+                        elif kind == "answer":
                             job.update(status="done", **result)
+                        elif extra:
+                            for key, items in extra.items():
+                                job[key].extend(items)
             except AskError as exc:
                 with state_lock:
                     job.update(status="cancelled" if run.cancelled else "error", error=str(exc))
@@ -804,7 +812,10 @@ def _make_handler(directory: Path):
             job = slot["job"]
             if job is None or (job_id and job_id != str(job["id"])):
                 return {"status": "gone"}
-            return {**job, "steps": list(job["steps"])}
+            out = {**job, "steps": list(job["steps"])}
+            if "values" in job:
+                out["values"] = list(job["values"])
+            return out
 
     def cancel_job(slot: dict) -> dict:
         with state_lock:
@@ -850,6 +861,7 @@ def _make_handler(directory: Path):
         last time), and ``learned``, how many remembered facts the agent's findings added
         or changed. A page whose fields were all seen last time doesn't need the agent.
         """
+        from . import ask as ask_mod
         from . import fill
         from .memory import FormMemory, PageAnswers
 
@@ -858,21 +870,53 @@ def _make_handler(directory: Path):
             return {"ok": False, "error": "no fields to fill in"}
         target = None if everywhere else engine_for(d).config.target_dir
         remember = form.get("memory") is not False
+        instruction = fill._clip(form.get("instruction"), fill._NOTE)
+        targeted = form.get("targeted") is True
         page = form.get("page") if isinstance(form.get("page"), dict) else {}
         known, ask = [], fields
-        if remember and form.get("reuse") is not False:
+        if remember and form.get("reuse") is not False and not targeted and not instruction:
             known, ask = PageAnswers.load().recall(fill._clip(page.get("url"), 1000), fields,
                                                    FormMemory.load())
 
+        waiting = {f["id"]: f for f in ask}
+        streamed: list[dict] = []
+        mem_cache = FormMemory.load() if remember else None
+
+        def on_event(event: dict) -> dict | None:
+            if event.get("type") != "fill" or event.get("truncated"):
+                return None
+            entry = fill.parse_item(event.get("input"), waiting)
+            if entry is None:
+                return None
+            if remember and mem_cache is not None:
+                revealed = mem_cache.reveal([entry])
+                if not revealed:
+                    return None
+                entry = revealed[0]
+            if "value" not in entry:
+                return None
+            waiting.pop(entry["id"], None)
+            fill.mark_copied([entry], ask)
+            streamed.append(entry)
+            return {"values": [entry]}
+
         def done(event: dict) -> dict:
-            values, note = fill.parse(event["text"], ask)
+            remaining_ask = list(waiting.values())
+            try:
+                values, note = fill.parse(event["text"], remaining_ask)
+                raw_facts = fill.parse_facts(event["text"]) if remember else []
+            except ask_mod.AskError:
+                if not streamed:
+                    raise
+                values, note, raw_facts = [], fill._clip(event["text"], fill._NOTE), []
             learned = 0
             if remember:
                 memory = FormMemory.load()  # afresh: the note may have been edited meanwhile
                 values = memory.reveal(values)
-                learned = memory.learn(fill.parse_facts(event["text"]))
+                learned = memory.learn(raw_facts)
             values = [v for v in values if "value" in v]  # a fact it named, not remembered
-            return {"values": known + fill.mark_copied(values, ask), "note": note,
+            final_values = fill.mark_copied(values, remaining_ask)
+            return {"values": known + streamed + final_values, "note": note,
                     "learned": learned}
 
         def make():
@@ -880,12 +924,17 @@ def _make_handler(directory: Path):
                 return _AllKnown()
             # The first form of a conversation is told what is remembered; later ones have it.
             brief = FormMemory.load().brief(newer=newer_mention) if remember and not session else ""
+            extra = {}
+            if instruction:
+                extra["instruction"] = instruction
+            if targeted:
+                extra["targeted"] = True
             return fill.start(page, ask, form.get("note"), directory=target,
                               session=session or None, server=server,
-                              changed=form.get("changed") is True, memory=brief)
+                              changed=form.get("changed") is True, memory=brief, **extra)
 
-        started = start_job(filling, make, {"values": [], "note": "", "session": session,
-                                            "learned": 0}, done)
+        started = start_job(filling, make, {"values": list(known), "note": "", "session": session,
+                                            "learned": 0}, done, on_event=on_event)
         # How many of the fields sent were taken on: a very long form loses its last.
         return {**started, "fields": len(fields)} if started["ok"] else started
 

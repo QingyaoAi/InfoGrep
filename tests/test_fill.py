@@ -15,7 +15,8 @@ import json, os, sys
 
 task = sys.stdin.read()
 with open(os.environ["FAKE_DSH_RECORD"], "w") as fh:
-    json.dump({"args": sys.argv[1:], "task": task}, fh)
+    json.dump({"args": sys.argv[1:], "task": task,
+               "fill_tools": os.environ.get("INFOGREP_FILL_TOOLS")}, fh)
 
 def emit(**event):
     print(json.dumps(event), flush=True)
@@ -181,6 +182,9 @@ def test_a_form_runs_the_answering_agent_with_the_form_filling_overlay(tmp_path,
                             "--patch", str(overlay), "--json", "-"]
     assert overlay.read_text() == fill.patch_text()
     assert call["task"].startswith("You are filling in a form on a web page for the user.")
+    assert "Never open, fetch, or interact with the web page, any browser, or any URL yourself" in call["task"]
+    assert "mcp__infogrep__fill_field" in call["task"]
+    assert call["fill_tools"] == "1"
     assert f"Searches cover the folder {tmp_path}." in call["task"]
     form = fill.form_text({"title": "Visa", "url": "https://visa.example/"}, FIELDS, note="For me.")
     assert call["task"].endswith(form + "\n")
@@ -267,3 +271,46 @@ def test_a_field_can_take_a_remembered_fact_and_the_reply_can_report_facts():
 def test_what_is_remembered_opens_the_form():
     text = fill.form_text(None, FIELDS[:1], memory="Remembered:\n{\"name\": \"姓名\"}")
     assert text.startswith("Remembered:") and text.index("姓名") < text.index("The fields:")
+
+
+def test_parse_item_validates_without_mutating_waiting():
+    waiting = {f["id"]: f for f in FIELDS}
+    assert fill.parse_item({"id": "f1", "value": " 李四 ", "source": "/cv.md"}, waiting) == {
+        "id": "f1", "value": "李四", "source": "/cv.md"
+    }
+    assert fill.parse_item({"id": "f3", "value": "是"}, waiting) == {"id": "f3", "value": True}
+    assert fill.parse_item({"id": "f1", "memory": "姓名"}, waiting) == {"id": "f1", "memory": "姓名"}
+    assert fill.parse_item({"id": "f1", "value": ""}, waiting) is None
+    assert fill.parse_item({"id": "unknown", "value": "x"}, waiting) is None
+    assert "f1" in waiting
+
+
+def test_nearby_instruction_and_targeted_fields(fake_dsh):
+    cleaned = fill.clean_fields([{"id": "f1", "kind": "text", "label": "Office", "nearby": "x" * 400}])
+    assert len(cleaned[0]["nearby"]) == 300 and cleaned[0]["nearby"].endswith("…")
+
+    first_targeted = fill.form_text(
+        {"title": "T", "url": "https://example.org/"}, cleaned,
+        instruction="Fill room 614", targeted=True,
+    )
+    assert "specifically pointed out" in first_targeted
+    assert "The user's instruction: Fill room 614" in first_targeted
+
+    again_targeted = fill.form_text(
+        {"title": "T", "url": "https://example.org/"}, cleaned,
+        again=True, instruction="Use office phone", targeted=True,
+    )
+    assert again_targeted.startswith(fill._TARGETED)
+    assert "The user's instruction: Use office phone" in again_targeted
+
+    again_instructed = fill.form_text(
+        {"title": "T", "url": "https://example.org/"}, cleaned,
+        again=True, instruction="Switch to English", targeted=False,
+    )
+    assert again_instructed.startswith(fill._INSTRUCTED)
+
+    list(fill.start({"title": "T", "url": "https://example.org/"}, cleaned,
+                    session="session-form", instruction="Use 614", targeted=True).events())
+    call = json.loads(fake_dsh.read_text())
+    assert call["task"].startswith(fill._TARGETED)
+    assert "The user's instruction: Use 614" in call["task"]

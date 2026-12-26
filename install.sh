@@ -97,6 +97,13 @@ EOF
 </dict></plist>
 EOF
     launchctl unload "$LA/com.infogrep.launcher.plist" 2>/dev/null || true
+    # Also stop any instance launched outside launchd (e.g. Finder / Login Items) so
+    # the freshly built app isn't blocked by its single-instance lock.
+    pkill -f "InfoGrep\.app/Contents/MacOS/InfoGrep$" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      pgrep -f "InfoGrep\.app/Contents/MacOS/InfoGrep$" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
     launchctl load "$LA/com.infogrep.launcher.plist"
   fi
 fi

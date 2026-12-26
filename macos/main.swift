@@ -1304,6 +1304,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSTextFieldDelegate,
     }
 }
 
+/// Single-instance lock: a LaunchAgent runs the binary directly (bypassing LaunchServices),
+/// so Login Items or `open` can spawn a second copy alongside it. Hold an advisory lock for
+/// the process lifetime — the kernel releases it on exit or crash, and O_CLOEXEC keeps child
+/// processes (such as the standalone bundled server) from inheriting it. Never unlink the
+/// file, so every instance locks the same inode.
+func acquireInstanceLock() -> Int32? {
+    let dir = NSHomeDirectory() + "/.infogrep"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let path = dir + "/launcher.lock"
+    let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, mode_t(0o600))
+    guard fd >= 0 else { return -1 }  // fail open on unexpected FS error
+    while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        let err = errno
+        if err == EINTR { continue }
+        close(fd)
+        if err == EWOULDBLOCK || err == EAGAIN { return nil }
+        return -1  // unexpected flock error: fail open rather than refusing to launch
+    }
+    ftruncate(fd, 0)
+    let pid = "\(getpid())\n"
+    _ = pid.withCString { write(fd, $0, strlen($0)) }
+    return fd
+}
+
+// Keep the lock fd open for the process lifetime; exit quietly if another instance holds it.
+guard let gInstanceLockFD = acquireInstanceLock() else { exit(0) }
+_ = gInstanceLockFD
+
 // Top-level code runs on the main thread at launch; enter the main actor to build the
 // @MainActor controller, then hand control to AppKit's run loop.
 MainActor.assumeIsolated {

@@ -34,7 +34,7 @@ _PROSE = 20_000  # of a passage for a rich-text box
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,24}")
 # The short texts that describe a field, as the extension names them. "tried" is a value
 # that an earlier round put to a list, which did not have it.
-_DESCRIBED_BY = ("label", "name", "hint", "autocomplete", "section", "tried")
+_DESCRIBED_BY = ("label", "name", "hint", "autocomplete", "section", "tried", "nearby")
 _YES = ("true", "yes", "y", "1", "on", "checked", "是", "对", "勾选")
 _NO = ("false", "no", "n", "0", "off", "unchecked", "否", "不", "不勾选")
 _LEVELS = re.compile(r"\s*[/>／＞]\s*")  # between the levels of a cascader's path, written out
@@ -76,10 +76,21 @@ file as its source. Never write such text yourself: a passage the file does not 
 for word is not typed in.
 - A field that comes with a "value" is already filled in. Leave it out, unless the user's \
 note asks you to change it.
-- This session is read-only, and you cannot see or touch the page: your reply is what gets \
-typed into it. The user checks the form and submits it; nothing here does.
+- Call mcp__infogrep__fill_field as soon as you know each field's value so the extension \
+fills cells one by one right away instead of making the user wait until the end. First \
+call fill_field immediately for every field answered by Remembered facts or the user's \
+note (pass memory="<fact name>" instead of value for a hidden remembered fact); then after \
+each search/read_file, call fill_field right away for the fields it answered. Skip any \
+field you cannot answer.
+- Never open, fetch, or interact with the web page, any browser, or any URL yourself — \
+only use the mcp__infogrep__* search, read_file, and fill_field tools. If a field has no \
+clear label or you are unsure what it asks for, leave it out. Values sent through \
+fill_field or your final JSON reply are the only things typed into the user's open tab; \
+the user checks the form and submits it.
 
-Reply with one JSON object and nothing else, no code fence around it:
+When finished, reply with one JSON object and nothing else, no code fence around it \
+(only include fields not already sent via fill_field, or an empty "fields": [] list if \
+all were sent):
 {{"fields": [{{"id": "f1", "value": "...", "source": "/absolute/path/of/the/file/it/came/from"}}], \
 "note": "a sentence or two for the user: what you could not find, what you were unsure of"}}
 
@@ -88,14 +99,15 @@ Reply with one JSON object and nothing else, no code fence around it:
 
 # What a later form in the same conversation opens with: the instructions are already there.
 _AGAIN = (
-    "Another form to fill in, or the same one as it is now. The same rules apply, and so "
-    "does the reply: one JSON object and nothing else."
+    "Another form to fill in, or the same one as it is now. The same rules apply: call "
+    "mcp__infogrep__fill_field as soon as each field's value is known, then end with one "
+    "JSON object and nothing else."
 )
 # And what the next round of the same form does, once the values put in have changed it.
 _CHANGED = (
     "Putting those values in changed the form: the fields below are new, or offer other "
-    "choices than before. Fill them in by the same rules, and reply as before: one JSON "
-    "object and nothing else."
+    "choices than before. Call mcp__infogrep__fill_field as soon as each field's value is "
+    "known, and reply as before: one JSON object and nothing else."
 )
 
 
@@ -177,25 +189,55 @@ def clean_fields(raw) -> list[dict]:
     return fields
 
 
+_TARGETED = (
+    "The user pointed out specific field(s) on the page to fill or correct now. "
+    "Focus only on the fields below — even if a field already has a \"value\", fill or "
+    "update it as requested. Call mcp__infogrep__fill_field as soon as each value is "
+    "known, then end with one JSON object and nothing else."
+)
+_INSTRUCTED = (
+    "The user sent a follow-up instruction for this form. Follow it carefully — call "
+    "mcp__infogrep__fill_field as soon as each field's value is known, then end with one "
+    "JSON object and nothing else."
+)
+
+
 def form_text(
     page, fields: list[dict], note="", again: bool = False, changed: bool = False,
-    memory: str = "",
+    memory: str = "", instruction: str = "", targeted: bool = False,
 ) -> str:
     """A form as the agent reads it: the page, the user's note, and a line per field.
 
     ``again`` is for a conversation that already has the instructions, and ``changed``
     for the next round of the same form, once the values put in have changed it.
     ``memory`` is what is remembered about the user (:meth:`FormMemory.brief`).
+    ``instruction`` is a one-off follow-up instruction from the user, and ``targeted``
+    means the user explicitly pointed out the fields below to fill or fix.
     """
     page = page if isinstance(page, dict) else {}
-    lines = [_CHANGED if changed else _AGAIN, ""] if again else []
+    inst = _clip(instruction, _NOTE)
+    if again:
+        opening = _TARGETED if targeted else (_INSTRUCTED if inst else (_CHANGED if changed else _AGAIN))
+        lines = [opening, ""]
+    else:
+        lines = []
     if memory:
         lines += [memory, ""]
+    if not again and targeted:
+        lines += [
+            (
+                'The user specifically pointed out the field(s) below to fill or correct '
+                '(even if a field already has a "value", work out the right value for it).'
+            ),
+            "",
+        ]
     where = [_clip(page.get(key), _TEXT) for key in ("title", "url")]
     if any(where):
         lines.append("The page: " + " — ".join(text for text in where if text))
     if _clip(note, _NOTE):
         lines.append(f"The user's note: {_clip(note, _NOTE)}")
+    if inst:
+        lines.append(f"The user's instruction: {inst}")
     lines.append("The fields:")
     lines += [json.dumps(field, ensure_ascii=False) for field in fields]
     return "\n".join(lines)
@@ -210,6 +252,8 @@ def start(
     server: str | None = None,
     changed: bool = False,
     memory: str = "",
+    instruction: str = "",
+    targeted: bool = False,
 ) -> ask.Ask:
     """Set the agent to work on a form. Its last event carries the reply, for :func:`parse`.
 
@@ -217,15 +261,18 @@ def start(
     conversation, in which the agent has already found out who the user is; ``changed``
     says it is the next round of the form that conversation was filling in. ``memory``
     tells it what is remembered about the user, and to report the facts it finds.
+    ``instruction`` and ``targeted`` carry a user's interactive follow-up request.
     """
     ask.prune(root=fill_home() / "sessions")
     return ask.Ask(
-        form_text(page, fields, note, again=bool(session), changed=changed, memory=memory),
+        form_text(page, fields, note, again=bool(session), changed=changed, memory=memory,
+                  instruction=instruction, targeted=targeted),
         directory=directory,
         session=session,
         server=server,
         template=_PROMPT,
         patches=[ask.write_patch("fill/dsh.patch.yml", patch_text())],
+        extra_env={"INFOGREP_FILL_TOOLS": "1"},
     )
 
 
@@ -263,6 +310,25 @@ def _reply(reply: str) -> dict:
     return data
 
 
+def parse_item(item, waiting: dict[str, dict]) -> dict | None:
+    """Validate one field entry against ``waiting`` without mutating ``waiting``."""
+    fid = item.get("id") if isinstance(item, dict) else None
+    field = waiting.get(fid) if isinstance(fid, str) else None
+    if field is None:
+        return None
+    value = _fit(item.get("value"), field)
+    if value is None:
+        memory = _clip(item.get("memory"), _TEXT)
+        if memory:
+            return {"id": field["id"], "memory": memory}
+        return None
+    entry = {"id": field["id"], "value": value}
+    source = _clip(item.get("source"), 1000)
+    if source:
+        entry["source"] = source
+    return entry
+
+
 def parse(reply: str, fields: list[dict]) -> tuple[list[dict], str]:
     """The values in the agent's reply that belong to the form, and its note to the user.
 
@@ -276,18 +342,11 @@ def parse(reply: str, fields: list[dict]) -> tuple[list[dict], str]:
     waiting = {field["id"]: field for field in fields}
     values: list[dict] = []
     for item in data["fields"]:
-        fid = item.get("id") if isinstance(item, dict) else None
         # Once per field, and only for a field the form has.
-        field = waiting.pop(fid, None) if isinstance(fid, str) else None
-        value = _fit(item.get("value"), field) if field else None
-        if value is None:
-            if field and _clip(item.get("memory"), _TEXT):
-                values.append({"id": field["id"], "memory": _clip(item["memory"], _TEXT)})
-            continue
-        entry = {"id": field["id"], "value": value}
-        if _clip(item.get("source"), 1000):
-            entry["source"] = _clip(item.get("source"), 1000)
-        values.append(entry)
+        entry = parse_item(item, waiting)
+        if entry is not None:
+            waiting.pop(entry["id"], None)
+            values.append(entry)
     return values, _clip(data.get("note"), _NOTE)
 
 

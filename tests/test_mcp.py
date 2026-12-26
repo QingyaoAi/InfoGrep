@@ -33,6 +33,21 @@ def test_tools_registered():
     assert names.issubset(set(dir(srv)))
 
 
+def test_fill_field_is_only_registered_when_enabled(monkeypatch):
+    import infogrep.mcp_server as srv
+
+    assert srv.fill_field("f1", value="Ada", source="/docs/cv.pdf") == {"ok": True, "id": "f1"}
+    assert "fill_field" not in srv.mcp._tool_manager._tools
+
+    monkeypatch.setattr(srv.mcp, "run", lambda transport="stdio": None)
+    monkeypatch.setenv("INFOGREP_FILL_TOOLS", "1")
+    srv.main(directory=".")
+    try:
+        assert "fill_field" in srv.mcp._tool_manager._tools
+    finally:
+        srv.mcp._tool_manager._tools.pop("fill_field", None)
+
+
 def test_search_dense_tool_returns_dicts(tmp_path):
     _index(tmp_path)
     from infogrep.mcp_server import search_dense
