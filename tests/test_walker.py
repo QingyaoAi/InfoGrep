@@ -120,3 +120,59 @@ def test_uppercase_extension_survives_a_full_index(tmp_path):
 
     assert report.added == 2
     assert Indexer(cfg).status()["pending"] == 0
+
+
+def test_default_exclude_skips_hidden_files_and_folders(tmp_path):
+    """Hidden files and folders at any depth are skipped by default, even with include=['**/*']."""
+    for rel in (
+        ".hidden.md",
+        "._scan.pdf",
+        ".DS_Store",
+        "sub/.secret.txt",
+        ".obsidian/app.json",
+        ".vscode/settings.json",
+        "sub/.hidden/doc.pdf",
+        "sub/.hidden/deep/note.md",
+        "v1.2/my.notes.md",
+        "report.2025.pdf",
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+
+    cfg = Config.load(tmp_path)
+    cfg.include = ["**/*"]
+    rels = {rel for _, rel in walk(cfg)}
+    assert rels == {"v1.2/my.notes.md", "report.2025.pdf"}
+
+
+def test_hidden_files_and_folders_can_be_opted_back_in(tmp_path):
+    """Users can clear exclude or use gitignore negation to include specific dot-paths."""
+    for rel in (
+        ".hidden.md",
+        ".git/config",
+        ".infogrep/manifest.sqlite",
+        ".github/guide.md",
+        ".vscode/settings.json",
+        "keep.md",
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+
+    # Clearing exclude lets hidden files/folders in, while .git and .infogrep stay pruned.
+    cfg_open = Config.load(tmp_path)
+    cfg_open.include = ["**/*"]
+    cfg_open.exclude = []
+    assert {rel for _, rel in walk(cfg_open)} == {
+        ".hidden.md",
+        ".github/guide.md",
+        ".vscode/settings.json",
+        "keep.md",
+    }
+
+    # Negation re-includes a single hidden directory while keeping other dot-paths excluded.
+    cfg_neg = Config.load(tmp_path)
+    cfg_neg.include = ["**/*"]
+    cfg_neg.exclude = [*cfg_neg.exclude, "!**/.github", "!**/.github/**"]
+    assert {rel for _, rel in walk(cfg_neg)} == {".github/guide.md", "keep.md"}

@@ -159,12 +159,12 @@ DEFAULT_IMAGE_TYPES = [
 ]
 DEFAULT_INCLUDE = [f"**/*.{ext}" for ext in DEFAULT_DOC_TYPES + DEFAULT_IMAGE_TYPES]
 
-# Skip dependency / VCS / cache trees and editor/OS junk during the walk.
+# Skip hidden files and folders (dotfiles & dot-directories), dependency / cache
+# trees, and editor/OS junk during the walk.
 DEFAULT_EXCLUDE = [
-    ".infogrep/**", "**/.git/**", "**/node_modules/**",
-    "**/.venv/**", "**/venv/**", "**/site-packages/**", "**/__pycache__/**",
-    "**/.cache/**", "**/.tox/**", "**/.mypy_cache/**", "**/.pytest_cache/**",
-    "**/.Trash/**", "**/~$*", "**/.dropbox.cache/**",
+    "**/.*",
+    "**/node_modules/**", "**/venv/**", "**/site-packages/**", "**/__pycache__/**",
+    "**/~$*",
 ]
 
 

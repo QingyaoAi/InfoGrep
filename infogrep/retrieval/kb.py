@@ -272,7 +272,7 @@ class KnowledgeBaseIndex:
         for folder, dirs, files in os.walk(root):
             dirs[:] = [d for d in dirs if not d.startswith(".")]  # .obsidian, .trash
             for name in files:
-                if not name.lower().endswith(".md"):
+                if name.startswith(".") or not name.lower().endswith(".md"):
                     continue
                 full = os.path.join(folder, name)
                 rel = os.path.relpath(full, root).replace(os.sep, "/")

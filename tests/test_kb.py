@@ -97,8 +97,8 @@ def test_type_filter_skips_the_vault_unless_markdown_is_wanted(tmp_path):
 
 def test_hidden_folders_and_excluded_files_stay_out(tmp_path):
     root = _vault(tmp_path, {
-        "Keep.md": "hello", ".trash/Gone.md": "hello", "Archive/Old.md": "hello",
-        "Drafts/x.md": "hello",
+        "Keep.md": "hello", ".trash/Gone.md": "hello", ".hidden.md": "hello",
+        "sub/._Note.md": "hello", "Archive/Old.md": "hello", "Drafts/x.md": "hello",
     })
     (root / ".obsidian" / "app.json").write_text(
         json.dumps({"userIgnoreFilters": ["Archive/", "/^Drafts/"]}))

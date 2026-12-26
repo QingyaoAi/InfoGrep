@@ -120,9 +120,9 @@ structure and git history stay untouched.
 | Images (name/path; content with OCR) | `png` `jpg` `jpeg` `gif` `bmp` `tif` `tiff` `webp` `svg` `heic` `heif` |
 
 This is the default; set `include = ["**/*"]` in a directory's config to index every file
-(anything without a dedicated extractor is still indexed by name/path). Dependency, VCS, and
-cache trees (`node_modules`, `.git`, `.venv`, `__pycache__`, …) and editor/OS junk are
-excluded by default.
+(anything without a dedicated extractor is still indexed by name/path). Hidden files and
+folders (dotfiles and dot-directories), dependency and cache trees (`node_modules`, `venv`,
+`__pycache__`, …), and editor/OS junk are excluded by default.
 
 Sparse search is **multi-field**: queries match passage text *and* the file name/path
 (tokenized, independently weighted), so you can find a file by what it's called, not only
@@ -267,20 +267,24 @@ dsh --version
 
 **2. Give `dsh` a model.** Start its web UI once, open **Settings → Models**, paste a
 [DeepSeek API key](https://platform.deepseek.com/) and save. The key is stored by `dsh`
-(under `~/.dsh`), not by InfoGrep, and every `dsh` profile uses it.
+(under `~/.dsh`), not by InfoGrep, and InfoGrep re-enables that saved store when it runs
+`dsh` (if you would rather not save a key in `dsh`, export `DEEPSEEK_API_KEY` or put it in
+`~/.dsh/.env` instead).
 
 ```bash
 dsh web          # opens http://127.0.0.1:3080 — close it again once the key is saved
 ```
 
-**3. Check that `dsh` answers on its own.** This is exactly the mode InfoGrep drives:
+**3. Check that it answers.** Run a quick question from the terminal (the first run also
+creates `dsh`'s `headless` profile if it doesn't exist yet):
 
 ```bash
-dsh headless "Reply with the single word: ready"
+infogrep ask "Reply with the single word: ready"
 ```
 
-If that prints `ready`, you are done with `dsh`. (The first run also creates the `headless`
-profile that InfoGrep builds on.)
+If that prints `ready`, you are done with `dsh`. (Note that standalone `dsh headless`
+ignores `~/.dsh/.credentials.yaml` and reads `DEEPSEEK_API_KEY` from the environment or
+`~/.dsh/.env`, while InfoGrep restores `dsh`'s saved credential store automatically.)
 
 **4. Ask.** Index a folder if you haven't, then use whichever front end you have:
 
@@ -471,7 +475,7 @@ properties, Markdown links, resolved the way Obsidian resolves them) so that not
 *connected* to a match surface too. The notes are kept parsed in memory and re-read only
 when their file changes: the first search reads the vault (under a second for ~2,000
 notes), and later ones take about a millisecond. An edit made in Obsidian shows up within
-a couple of seconds. Hidden folders (`.obsidian`, `.trash`) and Obsidian's *Excluded files*
+a couple of seconds. Hidden files and folders (`.obsidian`, `.trash`, `.*`) and Obsidian's *Excluded files*
 are left out. Enable per directory:
 
 ```toml
@@ -539,7 +543,7 @@ per-directory override at that index's `config.toml` (path shown by `infogrep st
 
 ```toml
 include = ["**/*.pdf", "**/*.docx", "..."]   # default: documents + images, see table above
-exclude = ["**/node_modules/**", "..."]       # default: VCS/deps/cache/OS junk
+exclude = ["**/.*", "**/node_modules/**", "..."]  # default: hidden files/folders, deps/cache/OS junk
 
 [chunk]
 size = 512      # target passage size (tokens/words)
